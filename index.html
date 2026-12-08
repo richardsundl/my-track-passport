@@ -1,4 +1,8 @@
 <!--
+index_v18: Promotes managed IndexedDB v2 to the primary visit-record store through explicit source choice and guarded COPY → VERIFY → 
+           SWITCH migration; preserves the LocalStorage source data.
+index_v17: Adds a dedicated visit-record detail page with edit/delete actions, redesigned visit-history cards with compact summaries 
+           and formatted dates, mobile swipe shortcuts, and a one-minute minimum training duration.
 index_v16: Adds hour-minute-second training and warm-up durations, track/field result-format and World Athletics scoring-limit validation, 
            responsive visit-form layouts, and improved map controls, search, and mobile full-screen navigation.
 index_v15: Loads Track Cards from data/tracks.json with nested data validation; List mode shows standard lanes only while full details retain 
@@ -48,7 +52,7 @@ index_v0: Original track directory with visit check-ins and running-distance log
 
     header {
       position: relative;
-      background: #0b1f4d;
+      background: #00030a;
       color: white;
       padding: 28px 24px;
       border-radius: 16px;
@@ -636,6 +640,23 @@ body {
 .page-panel {
   display: none;
 }
+
+#visit-data-status {
+  display: none;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #eef4ef;
+  color: #2f4937;
+}
+body[data-visit-ui-state="LOADING"] #visit-data-status,
+body[data-visit-ui-state="ERROR"] #visit-data-status { display: block; }
+body[data-visit-ui-state="LOADING"] .records-page,
+body[data-visit-ui-state="ERROR"] .records-page { display: none !important; }
+/* Visit-only backup controls remain reachable while Track-dependent views wait. */
+body[data-visit-state="READY"][data-visit-ui-state="LOADING"] .backup-section.records-page.active-page { display: block !important; }
+body[data-visit-ui-state="LOADING"] #map-legend,
+body[data-visit-ui-state="ERROR"] #map-legend { display: none !important; }
 
 .page-panel.active-page {
   display: block;
@@ -1604,13 +1625,23 @@ body {
 </head>
 
 
-<body>
+<body data-visit-state="LOADING" data-visit-ui-state="LOADING">
+  <div id="crud-operation-status" role="status" aria-live="polite" style="min-height:1.2em;padding:0 .75rem;text-align:center"></div>
   <main class="container">
     <header>
       <h1>My Track Passport</h1>
       <p>Discover tracks. Collect visits. Explore more.</p>
       <a class="trajectory-shortcut" href="trajectory.html" aria-label="Open GPX route viewer" title="Open GPX route viewer">↗</a>
     </header>
+
+    <div id="visit-data-status" role="status" aria-live="polite">
+      <span id="visit-data-status-message">Loading visit records…</span>
+      <div id="visit-recovery-controls"></div>
+      <div id="visit-integrity-controls"></div>      <section id="storage-source-choice" hidden style="margin:.75rem auto;max-width:42rem;padding:1rem;border:1px solid #b7c8d8;border-radius:.5rem;background:#f6f9fc;text-align:left">
+        <h2>Choose where to keep your records</h2><p id="storage-source-choice-message"></p>
+        <button type="button" id="choose-local-storage-button">Use Local Storage</button><p id="storage-source-choice-error" role="alert"></p>
+      </section>
+    </div>
 
 
 <section class="stats page-panel records-page">
@@ -1633,16 +1664,22 @@ body {
   <h2>Data backup</h2>
   <p>Export your visit records or restore them from a backup file.</p>
 
-  <button type="button" onclick="exportBackup()">
+  <button type="button" id="export-backup-button" onclick="exportBackup()">
     Export backup
   </button>
 
-  <button type="button" class="secondary"
+  <button type="button" id="import-backup-button" class="secondary"
     onclick="document.getElementById('backup-file').click()">
     Import backup
   </button>
 
-  <input
+  <section id="storage-migration-controls" hidden style="margin-top:1rem;padding-top:1rem;border-top:1px solid #d4dce4">
+    <h3>Move storage to this browser’s database</h3>
+    <p>Your Local Storage data will remain in place. Save a current backup before continuing.</p>
+    <label><input type="checkbox" id="migration-backup-saved" disabled> I have saved the downloaded backup somewhere safe.</label>
+    <button type="button" id="start-storage-migration-button" disabled>Move records to IndexedDB</button>
+    <p id="storage-migration-status" role="status" aria-live="polite"></p>
+  </section>  <input
     type="file"
     id="backup-file"
     accept=".json,application/json"
@@ -1894,130 +1931,19 @@ body {
       return startTime ? formatted + " at " + startTime : formatted;
     }
 
-    const VISIT_ROLES = Object.freeze({
-      training: Object.freeze({ participant: "Participant", coach: "Coach" }),
-      competition: Object.freeze({ athlete: "Athlete", coach: "Coach", spectator: "Spectator", official: "Official", volunteer: "Volunteer", media: "Media", other_staff: "Other Staff" })
-    });
-    const getVisitMode = record => record.visitMode || ({ training: "training", competition: "competition", spectating: "competition" }[record.type]);
-    const getVisitRoles = record => Array.isArray(record.roles) ? record.roles : ({ training: ["participant"], competition: ["athlete"], spectating: ["spectator"] }[record.type] || []);
-    function migrateVisitRecords(records) {
-      return records.map(record => {
-        if (record.visitMode && Array.isArray(record.roles)) return record;
-        const mode = getVisitMode(record);
-        if (!mode) return record;
-        const migrated = { ...record, visitMode: mode, roles: getVisitRoles(record) };
-        delete migrated.type;
-        if (record.type === "spectating") {
-          delete migrated.events; delete migrated.warmupOnTrack; delete migrated.warmupDistanceMetres; delete migrated.warmupDurationMinutes; delete migrated.warmupDurationSeconds;
-        }
-        return migrated;
-      });
-    }
+    // Bound to the shared production domain module before the application becomes READY.
+    let VISIT_ROLES;
+    let EVENT_CONFIG;
+    let getVisitMode;
+    let getVisitRoles;
+    let migrateVisitRecords;
+    let resolveEventConfiguration;
+    let exceedsScoringTableLimit;
+
     function createVisitRecord(trackId, visitMode, fields = {}) {
-      return { id: makeId(), trackId, visitMode, roles: [], date: null, createdAt: new Date().toISOString(), ...fields };
+      const id = typeof fields.id === "string" ? fields.id : d3UiApi ? d3UiApi.createRecordId() : (() => { throw new Error("Secure Visit Record ID generation is unavailable."); })();
+      return { id, trackId, visitMode, roles: [], date: null, createdAt: new Date().toISOString(), ...fields };
     }
-
-    const EVENT_CONFIG = Object.freeze({
-      track: {
-        label: "Track Events",
-        categories: {
-          sprints: { label: "Sprints", events: {
-            "50m": { distanceMetres: 50, resultType: "time", resultPlaceholder: "e.g. 9.09" },
-            "60m": { distanceMetres: 60, resultType: "time", resultPlaceholder: "e.g. 10.57" },
-            "100m": { distanceMetres: 100, resultType: "time", resultPlaceholder: "e.g. 16.79" },
-            "200m": { distanceMetres: 200, resultType: "time", resultPlaceholder: "e.g. 35.05" },
-            "300m": { distanceMetres: 300, resultType: "time", resultPlaceholder: "e.g. 56.46" },
-            "400m": { distanceMetres: 400, resultType: "time", resultPlaceholder: "e.g. 1:18.01" }
-          }},
-          hurdles: { label: "Hurdles", events: {
-            "60mH": { distanceMetres: 60, resultType: "time", hurdleType: "hurdle", resultPlaceholder: "e.g. 14.39" },
-            "100mH": { distanceMetres: 100, resultType: "time", hurdleType: "hurdle", resultPlaceholder: "e.g. 29.49" },
-            "110mH": { distanceMetres: 110, resultType: "time", hurdleType: "hurdle", resultPlaceholder: "e.g. 25.43" },
-            "300mH": { distanceMetres: 300, resultType: "time", hurdleType: "hurdle", resultPlaceholder: "e.g. 1:07.02" },
-            "400mH": { distanceMetres: 400, resultType: "time", hurdleType: "hurdle", resultPlaceholder: "e.g. 1:34.14" }
-          }},
-          distances: { label: "Distances", events: {
-            "800m": { distanceMetres: 800, resultType: "time", resultPlaceholder: "e.g. 2:59.75" },
-            "1000m": { distanceMetres: 1000, resultType: "time", resultPlaceholder: "e.g. 3:54.51" },
-            "1500m": { distanceMetres: 1500, resultType: "time", resultPlaceholder: "e.g. 6:20.04" },
-            "mile": { distanceMetres: 1609, resultType: "time", resultPlaceholder: "e.g. 6:49.66" },
-            "2000m": { distanceMetres: 2000, resultType: "time", resultPlaceholder: "e.g. 8:41.22" },
-            "3000m": { distanceMetres: 3000, resultType: "time", resultPlaceholder: "e.g. 13:48.92" },
-            "two miles": { distanceMetres: 3219, resultType: "time", resultPlaceholder: "e.g. 14:52.87" },
-            "5000m": { distanceMetres: 5000, resultType: "time", resultPlaceholder: "e.g. 23:41.02" },
-            "10000m": { distanceMetres: 10000, resultType: "time", resultPlaceholder: "e.g. 51:46.31" },
-            "1 hour run": { distanceMetres: null, resultType: "distance", distanceFromResult: true, resultPlaceholder: "e.g. 12000" },
-            "2000m SC": { distanceMetres: 2000, resultType: "time", hurdleType: "steeplechase", resultPlaceholder: "e.g. 10:50.11" },
-            "3000m SC": { distanceMetres: 3000, resultType: "time", hurdleType: "steeplechase", resultPlaceholder: "e.g. 16:44.77" }
-          }},
-          relay: { label: "Relay", events: {
-            "4 by 100m": { distanceMetres: 100, resultType: "time", distanceConvention: "one-leg", resultPlaceholder: "e.g. 1:08.60" },
-            "4 by 200m": { distanceMetres: 200, resultType: "time", distanceConvention: "one-leg", resultPlaceholder: "e.g. 2:22.16" },
-            "4 by 400m": { distanceMetres: 400, resultType: "time", distanceConvention: "one-leg", resultPlaceholder: "e.g. 5:29.55" }
-          }},
-          raceWalking: { label: "Race Walking", events: {
-            "2000mW": { distanceMetres: 2000, resultType: "time", resultPlaceholder: "e.g. 20:00.00" },
-            "3000mW": { distanceMetres: 3000, resultType: "time", resultPlaceholder: "e.g. 26:17.45" },
-            "5000mW": { distanceMetres: 5000, resultType: "time", resultPlaceholder: "e.g. 44:13.72" },
-            "10000mW": { distanceMetres: 10000, resultType: "time", resultPlaceholder: "e.g. 1:30:56.21" },
-            "15000mW": { distanceMetres: 15000, resultType: "time", resultPlaceholder: "e.g. 2:18:08.29" },
-            "20000mW": { distanceMetres: 20000, resultType: "time", resultPlaceholder: "e.g. 3:06:48.78" },
-            "30000mW": { distanceMetres: 30000, resultType: "time", resultPlaceholder: "e.g. 5:12:55.36" },
-            "35000mW": { distanceMetres: 35000, resultType: "time", resultPlaceholder: "e.g. 6:13:16.43" },
-            "50000mW": { distanceMetres: 50000, resultType: "time", resultPlaceholder: "e.g. 10:08:33.84" }
-          }}
-        }
-      },
-      field: {
-        label: "Field Events",
-        categories: {
-          jumping: { label: "Jumping", events: {
-            "High jump": { distanceMetres: 0, resultType: "field-distance", resultPlaceholder: "e.g. 1.28" },
-            "Long jump": { distanceMetres: 0, resultType: "field-distance", resultPlaceholder: "e.g. 4.01" },
-            "Triple jump": { distanceMetres: 0, resultType: "field-distance", resultPlaceholder: "e.g. 8.59" },
-            "Pole vault": { distanceMetres: 0, resultType: "field-distance", resultPlaceholder: "e.g. 2.35" }
-          }},
-          throwing: { label: "Throwing", events: {
-            "Shot put": { distanceMetres: 0, resultType: "field-distance", implementWeights: ["1 kg","2 kg","2.72 kg","3 kg","3.25 kg","3.63 kg","4 kg","5 kg","6 kg","7.26 kg"], resultPlaceholder: "e.g. 6.11" },
-            "Javelin": { distanceMetres: 0, resultType: "field-distance", implementWeights: ["300 g","400 g","500 g","600 g","700 g","800 g"], resultPlaceholder: "e.g. 23.10" },
-            "Hammer": { distanceMetres: 0, resultType: "field-distance", implementWeights: ["2 kg","3 kg","3.25 kg","3.63 kg","4 kg","5 kg","6 kg","7.26 kg"], resultPlaceholder: "e.g. 21.24" },
-            "Discus": { distanceMetres: 0, resultType: "field-distance", implementWeights: ["0.6 kg","0.75 kg","1 kg","1.25 kg","1.5 kg","1.6 kg","1.75 kg","2 kg"], resultPlaceholder: "e.g. 18.21" }
-          }}
-        }
-      },
-      specialEvents: { other: { label: "Other", resultType: "contextual" } },
-      rules: {
-        hurdleHeights: ["0.600 m","0.686 m","0.762 m","0.838 m","0.914 m","0.991 m","1.000 m","1.067 m"],
-        steeplechaseHeights: ["0.762 m","0.838 m","0.914 m"]
-      }
-    });
-    const EVENT_CATEGORY_ALIASES = Object.freeze({ relays: "relay", jumps: "jumping", throws: "throwing" });
-    function findEventConfiguration(type, eventName) {
-      const categories = EVENT_CONFIG[type]?.categories || {};
-      for (const [category, config] of Object.entries(categories)) {
-        if (Object.prototype.hasOwnProperty.call(config.events, eventName)) return { type, category, definition: config.events[eventName] };
-      }
-      return null;
-    }
-    function resolveEventConfiguration(event) {
-      const selected = event?.selectedEvent;
-      const savedType = event?.eventType;
-      let type = savedType === "track" || savedType === "field" ? savedType : null;
-      const hasExplicitType = type !== null;
-      const savedCategory = event?.eventCategory;
-      if (!type) type = ["field","jumps","throws","jumping","throwing"].includes(savedCategory) ? "field" : "track";
-      let category = EVENT_CATEGORY_ALIASES[savedCategory] || savedCategory;
-      const isLegacyCategory = Object.prototype.hasOwnProperty.call(EVENT_CATEGORY_ALIASES, savedCategory);
-      if (category === "track" || category === "field" || !EVENT_CONFIG[type]?.categories?.[category]) {
-        if (hasExplicitType && !isLegacyCategory) return null;
-        return findEventConfiguration(type, selected) || (selected === "Other" ? { type, category: Object.keys(EVENT_CONFIG[type].categories)[0], definition: EVENT_CONFIG.specialEvents.other } : null);
-      }
-      if (selected === "Other") return { type, category, definition: EVENT_CONFIG.specialEvents.other };
-      const definition = EVENT_CONFIG[type].categories[category].events[selected];
-      if (!definition) return findEventConfiguration(type, selected);
-      return definition ? { type, category, definition } : null;
-    }
-
     function normalizeTrackTimeResult(value) {
       const parts = String(value ?? "").trim().split(":");
       if (!parts.length || parts.length > 3 || parts.some(part => !part)) return null;
@@ -2042,277 +1968,746 @@ body {
       return `${whole}.${fraction.padEnd(2, "0")}`;
     }
 
-    // 2025 World Athletics men's tables: use the 1400-point mark when present,
-    // otherwise use the best performance listed for that event in the table.
-    const TRACK_SCORING_LIMITS = Object.freeze({
-      "50m": "5.38", "60m": "6.19", "100m": "9.46", "200m": "18.90", "300m": "29.54", "400m": "41.97",
-      "60mH": "6.95", "110mH": "12.28", "300mH": "31.60", "400mH": "44.86",
-      "800m": "1:37.91", "1000m": "2:05.84", "1500m": "3:19.44", "mile": "3:35.28",
-      "2000m": "4:34.64", "3000m": "7:05.53", "two miles": "7:38.54", "5000m": "12:10.09",
-      "10000m": "25:15.44", "2000m SC": "4:50.06", "3000m SC": "7:30.46",
-      "4 by 100m": "35.84", "4 by 200m": "1:15.42", "4 by 400m": "2:47.49",
-      "3000mW": "9:34.36", "5000mW": "16:08.56", "10000mW": "34:00.99", "15000mW": "52:07.88",
-      "20000mW": "1:10:45.40", "30000mW": "1:49:49.02", "35000mW": "2:08:19.89", "50000mW": "3:12:06.40"
+    let validateVisitRecords;
+    let d4BackupFormat = null;
+    let visitRecordCache = null;
+    let storageInitialisationController = null;
+    let d3UiApi = null;
+    let d5SyncLifecycle = null;
+    let d2Runtime = null;
+    let d3EditTools = null;
+    let d3CommitTools = null;
+    let crudOperationMessageTimer = null;
+    let d4OperationContract = null;
+    let d5OperationState = null;
+    let d5EditConflictTools = null;
+    let d5PageOperationTools = null;
+    let storageCheckUiFailed = false;
+    const pendingDeleteOperations = new Map();
+    const D2_MUTATIONS_ENABLED = false;
+    const D4_BACKUP_OPERATIONS_ENABLED = true;
+    let storageInitialisationFailure = null;
+    let recordsUiReady = false;
+    let appInitializationPromise = null;
+    let applicationReadinessBarrier = null;
+    let recoveryInProgress = false;
+    let recoveryCommittedButUiFailed = false;
+    let recoveryUnavailableReason = "";
+    let importInProgress = false;
+    let pageMutationBusy = false;
+    let currentIndexedDBRecoveryCapture = null;
+    let preparedIndexedDBRestore = null;
+
+    Object.defineProperty(window, "visitRecords", {
+      configurable: false,
+      enumerable: true,
+      get() {
+        if (!visitRecordCache) throw new Error("Visit Record cache has not been initialised.");
+        return d3UiApi ? d3UiApi.getAll() : visitRecordCache.requireRecords("legacy visitRecords access");
+      }
     });
-    const FIELD_SCORING_LIMITS = Object.freeze({
-      "High jump": 2.54, "Pole vault": 6.48, "Long jump": 9.19, "Triple jump": 19.19,
-      "Shot put": Object.freeze({ "7.26 kg": 24.66 }),
-      "Discus": Object.freeze({ "2 kg": 78.39 }),
-      "Hammer": Object.freeze({ "7.26 kg": 92.65 }),
-      "Javelin": Object.freeze({ "800 g": 100.90 })
-    });
 
-    function trackResultSeconds(result) {
-      const parts = String(result).split(":").map(Number);
-      if (parts.length === 1) return parts[0];
-      if (parts.length === 2) return parts[0] * 60 + parts[1];
-      if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-      return NaN;
+    function getVisitRecordsState() {
+      if (storageInitialisationController) return storageInitialisationController.getState();
+      if (storageInitialisationFailure) return { status: "ERROR", error: storageInitialisationFailure, recordCount: null };
+      return { status: "UNINITIALISED", error: null, recordCount: null };
     }
 
-    function exceedsScoringTableLimit(event) {
-      const resolved = resolveEventConfiguration(event);
-      if (!resolved) return false;
-      if (resolved.type === "track") {
-        const limit = TRACK_SCORING_LIMITS[event.selectedEvent];
-        return limit != null && trackResultSeconds(event.result) < trackResultSeconds(limit);
-      }
-      const limit = FIELD_SCORING_LIMITS[event.selectedEvent];
-      const applicableLimit = typeof limit === "number" ? limit : limit?.[event.implementWeight];
-      return applicableLimit != null && Number(event.result) > applicableLimit;
+    function isVisitRecordsReady() {
+      return getVisitRecordsState().status === "READY";
     }
 
-    function validateCompetitionEvent(event, label) {
-      if (!event || typeof event !== "object" || Array.isArray(event)) throw new Error(`${label} must be a valid object.`);
-      if (typeof event.eventName !== "string" || !event.eventName.trim()) throw new Error(`${label} is missing a valid eventName.`);
-      if (event.eventType != null && !["track","field"].includes(event.eventType)) throw new Error(`${label} has an invalid eventType.`);
-      const resolved = resolveEventConfiguration(event);
-      if (!resolved) throw new Error(`${label} has an invalid event type, category or selected event.`);
-      const { type, definition } = resolved;
-      const isField = type === "field";
-      if (typeof event.result !== "string" || !event.result.trim()) throw new Error(`${label} is missing a valid result.`);
-      if (event.startTime != null && event.startTime !== "" && (typeof event.startTime !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(event.startTime))) throw new Error(`${label} has an invalid startTime.`);
-      if (typeof event.distanceMetres !== "number" || !Number.isFinite(event.distanceMetres) || !Number.isInteger(event.distanceMetres) || event.distanceMetres < 0) throw new Error(`${label} has an invalid distanceMetres.`);
-
-      if (isField) {
-        const resultMetres = Number(event.result);
-        if (!Number.isFinite(resultMetres) || resultMetres < 0) throw new Error(`${label} has an invalid field result.`);
-        if (event.distanceMetres !== 0) throw new Error(`${label} has an invalid distanceMetres for a field event.`);
-      } else if (definition.distanceFromResult) {
-        const resultDistance = Number(event.result);
-        if (!Number.isFinite(resultDistance) || !Number.isInteger(resultDistance) || resultDistance <= 0 || event.distanceMetres !== resultDistance) throw new Error(`${label} has an invalid 1 hour run distance result.`);
-      } else if (event.selectedEvent !== "Other" && definition.distanceMetres !== event.distanceMetres) {
-        throw new Error(`${label} has an invalid distanceMetres for ${event.selectedEvent}.`);
-      } else if (event.selectedEvent === "Other" && typeof event.distanceMetres !== "number") {
-        throw new Error(`${label} has an invalid custom event distance.`);
-      }
-
-      const savedHurdle = event.hurdleHeight;
-      if (definition.hurdleType && (typeof savedHurdle !== "string" || !savedHurdle.trim())) throw new Error(`${label} is missing a valid hurdleHeight.`);
-      if (savedHurdle != null) {
-        if (typeof savedHurdle !== "string" || !savedHurdle.trim()) throw new Error(`${label} has an invalid hurdleHeight.`);
-        const presetHeights = definition.hurdleType === "steeplechase" ? EVENT_CONFIG.rules.steeplechaseHeights : EVENT_CONFIG.rules.hurdleHeights;
-        const customHeight = Number(savedHurdle.replace(/\s*m$/i, ""));
-        if (!definition.hurdleType || (!presetHeights.includes(savedHurdle) && (!Number.isFinite(customHeight) || customHeight <= 0))) throw new Error(`${label} has an invalid hurdleHeight.`);
-      }
-
-      const savedWeight = event.implementWeight;
-      const allowedWeights = definition.implementWeights;
-      if (allowedWeights && (typeof savedWeight !== "string" || !allowedWeights.includes(savedWeight))) throw new Error(`${label} is missing a valid implementWeight.`);
-      if (!allowedWeights && savedWeight != null) throw new Error(`${label} has an unexpected implementWeight.`);
+    function isRecoverableVisitRecordsError(error) {
+      return ["INVALID_JSON", "INVALID_STORED_STRUCTURE", "INITIALIZATION_VALIDATION_FAILED"].includes(error?.code);
     }
 
-    function validateVisitRecords(records) {
-      if (!Array.isArray(records)) throw new Error("Visit records must be an array.");
-      const ids = new Set();
-      records.forEach((record, index) => {
-        const label = `Record ${index + 1}`;
-        if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error(`${label} must be an object.`);
-        if (typeof record.id !== "string" || !record.id.trim()) throw new Error(`${label} is missing a valid id.`);
-        if (ids.has(record.id)) throw new Error(`Duplicate record id: ${record.id}`);
-        ids.add(record.id);
-        if (typeof record.trackId !== "string" || !record.trackId.trim()) throw new Error(`${label} is missing a valid trackId.`);
-        const mode = getVisitMode(record);
-        if (!mode || !VISIT_ROLES[mode]) throw new Error(`${label} has an unsupported visit mode.`);
-        const roles = getVisitRoles(record);
-        if (!Array.isArray(roles) || roles.length === 0 || new Set(roles).size !== roles.length || roles.some(role => !VISIT_ROLES[mode][role])) throw new Error(`${label} must contain one or more valid roles.`);
-        if (record.date != null && record.date !== "") {
-          const dateParts = typeof record.date === "string" && record.date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-          const parsedDate = dateParts ? new Date(Number(dateParts[1]), Number(dateParts[2]) - 1, Number(dateParts[3])) : null;
-          if (!dateParts || parsedDate.getFullYear() !== Number(dateParts[1]) || parsedDate.getMonth() !== Number(dateParts[2]) - 1 || parsedDate.getDate() !== Number(dateParts[3])) throw new Error(`${label} has an invalid date.`);
-        }
-        if (record.startTime != null && record.startTime !== "" && (typeof record.startTime !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(record.startTime))) throw new Error(`${label} has an invalid startTime.`);
-        for (const key of ["distanceMetres", "durationMinutes", "durationSeconds", "warmupDistanceMetres", "warmupDurationMinutes", "warmupDurationSeconds"]) {
-          if (record[key] != null && (!Number.isFinite(record[key]) || record[key] < 0)) throw new Error(`${label} has an invalid ${key}.`);
-        }
-        if (mode === "competition" && roles.includes("athlete") && (!Array.isArray(record.events) || record.events.length === 0)) throw new Error(`${label} must contain at least one valid event in events when Athlete is selected.`);
-        if (record.events != null) {
-          if (!Array.isArray(record.events)) throw new Error(`${label} has invalid events; expected an array.`);
-          record.events.forEach((event, eventIndex) => validateCompetitionEvent(event, `${label}, event ${eventIndex + 1}`));
-        }
+    function setVisitStatusMessage(message) {
+      const target = document.getElementById("visit-data-status-message");
+      if (target) target.textContent = message;
+    }
+
+    function clearRecoveryControls() {
+      document.getElementById("visit-recovery-controls")?.replaceChildren();
+    }
+
+    function renderRestoreEntry() {
+      const container = document.getElementById("visit-recovery-controls");
+      if (!D4_BACKUP_OPERATIONS_ENABLED || !container || recoveryInProgress || recoveryUnavailableReason || !isRecoverableVisitRecordsError(getVisitRecordsState().error)) {
+        clearRecoveryControls();
+        return;
+      }
+      container.replaceChildren();
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = "restore-visit-records-button";
+      button.textContent = "Restore from Backup";
+      button.disabled = !d3UiApi?.canCoordinateWrites();
+      if (button.disabled) setVisitStatusMessage("Restore is available only when this browser supports the required shared Web Locks; no storage changes were made.");
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".json,application/json";
+      input.id = "restore-visit-records-file";
+      input.hidden = true;
+      button.addEventListener("click", () => {
+        if (recoveryInProgress) return;
+        recoveryInProgress = true;
+        button.disabled = true;
+        setVisitStatusMessage("Select a valid My Track Passport backup to restore Visit Records.");
+        input.click();
       });
-      return records;
-    }
-
-    function loadVisitRecords() {
-      try {
-        const raw = localStorage.getItem("visitRecords");
-        if (raw === null) return { ok: true, records: [] };
-        let parsed;
-        try { parsed = JSON.parse(raw); } catch (error) { return { ok: false, records: [], error: new Error("Saved visit records contain invalid JSON. Existing data was left untouched.") }; }
-        try {
-          if (!Array.isArray(parsed)) throw new Error("Visit records must be an array.");
-          const migrated = migrateVisitRecords(parsed);
-          validateVisitRecords(migrated);
-          if (JSON.stringify(parsed) !== JSON.stringify(migrated)) {
-            const backupKey = "visitRecords_v13_backup";
-            if (localStorage.getItem(backupKey) === null) localStorage.setItem(backupKey, raw);
-            localStorage.setItem("visitRecords", JSON.stringify(migrated));
-          }
-          return { ok: true, records: migrated };
-        }
-        catch (error) { return { ok: false, records: [], error: new Error(`Saved visit records are invalid: ${error.message}`) }; }
-      } catch (error) { return { ok: false, records: [], error: new Error(`Unable to read saved visit records: ${error.message}`) }; }
-    }
-
-    let recordsLoadState = loadVisitRecords();
-    let visitRecords = recordsLoadState.records;
-    if (!recordsLoadState.ok) console.error(recordsLoadState.error);
-    function saveVisitRecords(candidate = visitRecords, { replaceInvalid = false, notify = true } = {}) {
-      try {
-        if (!recordsLoadState.ok && !replaceInvalid) throw new Error("Saved data could not be read. Import a valid backup before changing records.");
-        validateVisitRecords(candidate);
-        localStorage.setItem("visitRecords", JSON.stringify(candidate));
-        return true;
-      } catch (error) {
-        console.error("Unable to save visit records:", error);
-        if (notify) alert(`Could not save visit records. Your current data remains in the app. ${error.message}`);
-        return false;
-      }
-    }
-    function addVisitRecord(record) {
-      const candidate = [...visitRecords, record];
-      if (!saveVisitRecords(candidate)) return false;
-      visitRecords = candidate;
-      return true;
-    }
-    function updateVisitRecord(record) {
-      const index = visitRecords.findIndex(item => item.id === record.id);
-      if (index < 0) return false;
-      const candidate = [...visitRecords];
-      candidate[index] = record;
-      if (!saveVisitRecords(candidate)) return false;
-      visitRecords = candidate;
-      return true;
-    }
-    function deleteVisitRecord(id) {
-      const candidate = visitRecords.filter(item => item.id !== id);
-      if (!saveVisitRecords(candidate)) return false;
-      visitRecords = candidate;
-      return true;
-    }
-    if (!recordsLoadState.ok) setTimeout(() => alert(`${recordsLoadState.error.message}\n\nExport is unavailable until the saved data is repaired. Importing a valid backup can replace it.`), 0);
-
-
-    function exportBackup() {
-     if (!recordsLoadState.ok) {
-       alert("Backup export stopped because the saved visit records could not be read. Import a valid backup after reviewing the reported error.");
-       return;
-     }
-    // Prepare the backup data
-     const backupData = {
-      app: "My Track Passport",
-      version: 14,
-      exportedAt: new Date().toISOString(),
-      visitRecords: visitRecords
+      const releaseCancelledSelection = () => {
+        if (!recoveryInProgress) return;
+        recoveryInProgress = false;
+        input.value = "";
+        renderVisitRecordsState(getVisitRecordsState());
       };
-    
+      input.addEventListener("cancel", releaseCancelledSelection);
+      input.addEventListener("change", () => {
+        if (!input.files || !input.files.length) {
+          releaseCancelledSelection();
+          return;
+        }
+        handleRestoreBackupFile(input).catch(error => handleRestoreFailure(error));
+      }, { once: true });
+      container.append(button, input);
+    }
 
-    // Convert data into JSON
-     const json = JSON.stringify(backupData, null, 2);
-
-    // Create a downloadable file
-     const blob = new Blob([json], {
-      type: "application/json"
+    function renderIndexedDBRecoveryEntry() {
+      const source = d2Runtime?.getSourceState?.();
+      const container = document.getElementById("visit-recovery-controls");
+      if (!container || source?.kind !== "RECOVERY_REQUIRED") return;
+      container.replaceChildren();
+      const panel = document.createElement("section"); panel.id = "indexeddb-recovery-panel";
+      panel.style.cssText = "margin:.75rem auto;max-width:44rem;padding:1rem;border:1px solid #b76b00;border-radius:.5rem;background:#fff8e8;text-align:left";
+      const heading = document.createElement("h2"); heading.textContent = "Check storage and recover records";
+      const explanation = document.createElement("p"); explanation.textContent = "The saved database needs review. No unverified records are shown or changed. Before replacing anything, the app will create a separate diagnostic file for you to save.";
+      const status = document.createElement("p"); status.id = "indexeddb-recovery-status"; status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
+      const inspectButton = document.createElement("button"); inspectButton.type = "button"; inspectButton.id = "inspect-indexeddb-recovery"; inspectButton.textContent = "Create diagnostic copy";
+      const saveLabel = document.createElement("label"); saveLabel.style.display = "block";
+      const saveAck = document.createElement("input"); saveAck.type = "checkbox"; saveAck.id = "indexeddb-diagnostic-saved"; saveAck.disabled = true;
+      saveLabel.append(saveAck, document.createTextNode(" I have saved the separate diagnostic file somewhere safe."));
+      const backupInput = document.createElement("input"); backupInput.type = "file"; backupInput.accept = ".json,application/json"; backupInput.id = "indexeddb-recovery-backup-file"; backupInput.hidden = true; backupInput.disabled = true;
+      const choose = document.createElement("button"); choose.type = "button"; choose.id = "choose-indexeddb-recovery-backup"; choose.textContent = "Choose a valid backup"; choose.disabled = true;
+      const preview = document.createElement("p"); preview.id = "indexeddb-recovery-preview";
+      const replace = document.createElement("button"); replace.type = "button"; replace.id = "confirm-indexeddb-recovery"; replace.textContent = "Replace database records"; replace.disabled = true;
+      const locksAvailable = Boolean(d3UiApi?.getCoordinatorStatus?.().webLocksAvailable);
+      inspectButton.disabled = !locksAvailable || recoveryInProgress;
+      if (!locksAvailable) status.textContent = "This browser cannot provide the shared write lock. Recovery is unavailable and no data has been changed.";
+      inspectButton.addEventListener("click", async () => {
+        inspectButton.disabled = true; recoveryInProgress = true; status.textContent = "Reading the current database and authority evidence…";
+        try {
+          const capture = await d3UiApi.captureIndexedDBRecovery();
+          const bytes = new TextEncoder().encode(capture.json);
+          const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(x => x.toString(16).padStart(2, "0")).join("");
+          const parsed = JSON.parse(capture.json);
+          if (hash !== capture.digest || parsed.kind !== "DIAGNOSTIC_ONLY" || parsed.diagnosticFormatVersion !== 1 || parsed.currentIndexedDBSnapshot?.records?.length !== capture.recordCount) throw new Error("The diagnostic file failed its content or digest check.");
+          currentIndexedDBRecoveryCapture = capture; preparedIndexedDBRestore = null; choose.disabled = false; backupInput.disabled = false; saveAck.disabled = false;
+          const blob = new Blob([capture.json], { type: "application/json" }); const url = URL.createObjectURL(blob);
+          const link = document.createElement("a"); link.href = url; link.download = `my-track-passport-diagnostic-${new Date().toISOString().replace(/[:.]/g, "-")}.json`; link.click(); URL.revokeObjectURL(url);
+          saveAck.checked = false; replace.disabled = true;
+          status.textContent = `Diagnostic-only file generated and verified (${capture.recordCount} readable records; SHA-256 ${hash}). The app cannot confirm it was saved. Save it, then tick the box.`;
+        } catch (error) { currentIndexedDBRecoveryCapture = null; status.textContent = `A complete diagnostic copy could not be prepared. Restore is paused. ${error?.message || "No data was replaced."}`; }
+        finally { recoveryInProgress = false; inspectButton.disabled = !d3UiApi?.getCoordinatorStatus?.().webLocksAvailable; }
       });
+      saveAck.addEventListener("change", () => { choose.disabled = !saveAck.checked || !currentIndexedDBRecoveryCapture; backupInput.disabled = !saveAck.checked || !currentIndexedDBRecoveryCapture; replace.disabled = !saveAck.checked || !preparedIndexedDBRestore; });
+      choose.addEventListener("click", () => backupInput.click());
+      backupInput.addEventListener("cancel", () => { backupInput.value = ""; status.textContent = "Backup selection cancelled. No database changes were made."; });
+      backupInput.addEventListener("change", async () => {
+        preparedIndexedDBRestore = null; replace.disabled = true;
+        if (!backupInput.files?.length) return;
+        try {
+          const prepared = d3UiApi.prepareIndexedDBRestore(await backupInput.files[0].text());
+          preparedIndexedDBRestore = prepared;
+          preview.textContent = `Backup version ${prepared.version} contains ${prepared.recordCount} records. This will replace ${prepared.targetCount} records in the verified database. The confirmation expires at ${new Date(prepared.expiresAt).toLocaleTimeString("en-GB")}.`;
+          replace.disabled = !saveAck.checked;
+          status.textContent = "Backup was parsed and validated. Nothing has been written.";
+        } catch (error) { status.textContent = `Backup was refused. No database records were changed. ${error?.message || "Select a supported valid backup."}`; }
+      });
+      replace.addEventListener("click", async () => {
+        if (!preparedIndexedDBRestore || !saveAck.checked || !currentIndexedDBRecoveryCapture || recoveryInProgress) return;
+        const p = preparedIndexedDBRestore;
+        if (!confirm(`Replace all ${p.targetCount} records in this verified IndexedDB database with ${p.recordCount} records from the selected backup?\n\nThe separate diagnostic file must already be saved. This cannot be undone from this screen.`)) return;
+        let pageToken = null; let restoreCommitted = false; let restoreCommandSubmitted = false; let terminalMessage = ""; recoveryInProgress = true; replace.disabled = true; inspectButton.disabled = true;
+        status.textContent = "Restoring records and checking the committed database…";
+        try {
+          pageToken = d3UiApi.beginPageOperation("RESTORING");
+          restoreCommandSubmitted = true;
+          const result = await d3UiApi.executeIndexedDBRestore(p.ticket, `idb-restore-${makeId()}`, { confirmed: true, preRestoreBackupSavedConfirmed: true, pageToken });
+          if (result.commitState !== "COMMITTED" || result.cachePublished !== true) throw Object.assign(new Error("Restore did not produce a verified committed Cache."), { commitState: result.commitState || "UNKNOWN" });
+          restoreCommitted = true;
+          currentIndexedDBRecoveryCapture = null; preparedIndexedDBRestore = null;
+          const visit = storageInitialisationController.getState(); const readiness = applicationReadinessBarrier.updateVisitState(visit); applyApplicationReadiness(readiness);
+          if (readiness.tracks.status === "READY") updateAllViews();
+          terminalMessage = `Restore successful. ${result.recordCount} Visit Records were verified and are ready.`;
+        } catch (error) {
+          const state = restoreCommitted ? "COMMITTED" : ["NOT_COMMITTED", "COMMITTED", "UNKNOWN"].includes(error?.commitState) ? error.commitState : restoreCommandSubmitted ? "UNKNOWN" : "NOT_COMMITTED";
+          if (state === "COMMITTED") { d3UiApi.markCommitReviewRequired(error, "COMMITTED"); terminalMessage = `The database was committed, but the page could not verify or display the result. Do not retry. Check storage before continuing. ${error?.message || ""}`; }
+          else if (state === "UNKNOWN") { d3UiApi.markCommitReviewRequired(error, "UNKNOWN"); terminalMessage = `The restore result is unknown. Do not retry or roll back. Check storage before continuing. ${error?.message || ""}`; }
+          else terminalMessage = `Restore was not committed. Existing database records were not replaced. ${error?.message || ""}`;
+        } finally {
+          if (pageToken) d3UiApi.endPageOperation(pageToken);
+          recoveryInProgress = false;
+          const current = storageInitialisationController.getState(); renderVisitRecordsState(current); setVisitRecordActionsEnabled(current.status === "READY" && !d3UiApi.getOperationState().paused);
+          if (terminalMessage) setVisitStatusMessage(terminalMessage);
+          inspectButton.disabled = !d3UiApi?.getCoordinatorStatus?.().webLocksAvailable;
+        }
+      });
+      panel.append(heading, explanation, inspectButton, saveLabel, choose, backupInput, preview, replace, status); container.append(panel);
+    }
 
-     const url = URL.createObjectURL(blob);
+    function renderLegacyMaintenanceEntry() {
+      const container = document.getElementById("visit-recovery-controls");
+      if (!container || recoveryInProgress || d2Runtime?.getSourceState()?.kind !== "LEGACY_MAINTENANCE_REQUIRED") return;
+      container.replaceChildren();
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = "legacy-maintenance-button";
+      button.textContent = "Back up and update legacy Visit Records";
+      button.disabled = !d3UiApi?.canCoordinateWrites();
+      if (button.disabled) setVisitStatusMessage("Legacy maintenance is unavailable because this browser cannot provide the required shared Web Locks.");
+      button.addEventListener("click", () => runLegacyMaintenance().catch(error => {
+        setVisitStatusMessage(`Legacy maintenance did not complete. ${error?.message || "Unknown result."}`);
+      }));
+      container.append(button);
+    }
 
-   // Generate today's date for the filename
-     // Generate date and time for the filename
-     const now = new Date();
+    async function runLegacyMaintenance() {
+      if (!D4_BACKUP_OPERATIONS_ENABLED || recoveryInProgress) return;
+      const source = d2Runtime?.getSourceState();
+      if (source?.kind !== "LEGACY_MAINTENANCE_REQUIRED" || typeof source.raw !== "string") return;
+      let candidate;
+      try {
+        candidate = migrateVisitRecords(JSON.parse(source.raw));
+        validateVisitRecords(candidate);
+      } catch (error) {
+        setVisitStatusMessage(`Legacy maintenance candidate is invalid. No data was written. ${error.message}`);
+        return;
+      }
+      if (!confirm(`This legacy conversion will preserve the exact original Visit Records under the historical backup key before updating the main data. The existing historical backup will never be overwritten. Continue?`)) return;
+      let pageOperationToken;
+      try { pageOperationToken = d3UiApi.beginPageOperation("MAINTAINING"); }
+      catch (error) { setVisitStatusMessage(`Legacy maintenance could not start. ${error?.message || "No data was written."}`); return; }
+      return d5PageOperationTools.withPageOperationToken(d3UiApi, pageOperationToken, async () => {
+        recoveryInProgress = true;
+        setVisitStatusMessage("Preserving and verifying the original data before legacy maintenance…");
+        setVisitRecordActionsEnabled(false);
+        let result;
+        try {
+          result = await d3UiApi.maintainLegacy(candidate, source.raw, `legacy-maintenance-${makeId()}`, pageOperationToken);
+          const readiness = d4OperationContract.completeD4VisitOperation({ result, operation: "Legacy maintenance", controller: storageInitialisationController, readinessBarrier: applicationReadinessBarrier });
+          recoveryInProgress = false;
+          try { applyApplicationReadiness(readiness); }
+          catch (uiError) { throw Object.assign(new Error("Legacy maintenance committed, but the page could not finish rendering the current readiness state.", { cause: uiError }), { commitState: "COMMITTED", committed: true }); }
+        } catch (error) {
+          recoveryInProgress = false;
+          const state = error?.commitState;
+          if (state === "COMMITTED" || state === "UNKNOWN") {
+            if (state === "COMMITTED") d3UiApi.markUiRenderingFailure(error);
+            recoveryCommittedButUiFailed = true;
+            recordsUiReady = false;
+            document.body.dataset.visitUiState = "ERROR";
+            setVisitRecordActionsEnabled(false);
+            setVisitStatusMessage(`Legacy maintenance outcome requires review (${state}). The original backup was not removed. Do not retry; inspect storage before continuing.`);
+          } else {
+            renderVisitRecordsState(storageInitialisationController.getState());
+            const verifiedBackup = error?.code === "LEGACY_PRIMARY_WRITE_FAILED" && error?.backupState === "VERIFIED";
+            setVisitStatusMessage(verifiedBackup
+              ? `The original data backup was saved and verified, but the primary Visit Records update was not committed. The backup was retained and the source data remains unchanged. ${error?.message || ""}`
+              : `Legacy maintenance was not confirmed. ${error?.message || "The source was retained."}`);
+          }
+          console.error("Legacy Visit Records maintenance result:", error);
+          return;
+        }
+        try {
+          setVisitStatusMessage("Legacy Visit Records were backed up, verified and updated successfully.");
+        } catch (uiError) {
+          recoveryCommittedButUiFailed = true;
+          recoveryInProgress = true;
+          recordsUiReady = false;
+          d3UiApi.markUiRenderingFailure(uiError);
+          document.body.dataset.visitUiState = "ERROR";
+          setVisitRecordActionsEnabled(false);
+          setVisitStatusMessage("Legacy data was backed up and committed, but the page could not finish rendering. Do not retry; refresh and inspect the saved data.");
+          console.error("Legacy maintenance committed but UI refresh failed:", uiError);
+        }
+      });
+    }
 
-     const date = todayString();
-     const time = `${String(now.getHours()).padStart(2, "0")}-${String(now.getMinutes()).padStart(2, "0")}`;
+    function makeRecoveryRawFilename() {
+      const now = new Date();
+      const pad = value => String(value).padStart(2, "0");
+      return `my-track-passport-recovery-raw-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}.txt`;
+    }
 
-     const link = document.createElement("a");
-     link.href = url;
-     link.download = `my-track-passport-backup-${date}-${time}.json`;
+    function downloadOriginalVisitRecords(raw) {
+      const blob = new Blob([raw], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = makeRecoveryRawFilename();
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
 
-     document.body.appendChild(link);
-     link.click();
-     document.body.removeChild(link);
+    function parseAndValidateBackupText(text) {
+      if (!d4BackupFormat) throw new Error("Backup support is not initialized.");
+      return d4BackupFormat.parseAndValidateBackupText(text, { migrate: migrateVisitRecords, validate: validateVisitRecords });
+    }
 
-     // Release the temporary URL after the download has started
-     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    async function handleRestoreBackupFile(input) {
+      if (!D4_BACKUP_OPERATIONS_ENABLED) { recoveryInProgress = false; renderVisitRecordsState(getVisitRecordsState()); return; }
+      const file = input.files?.[0];
+      if (!file) {
+        recoveryInProgress = false;
+        renderVisitRecordsState(getVisitRecordsState());
+        return;
+      }
+      let backupData;
+      try {
+        backupData = parseAndValidateBackupText(await file.text());
+      } catch (error) {
+        recoveryInProgress = false;
+        input.value = "";
+        renderVisitRecordsState(getVisitRecordsState());
+        setVisitStatusMessage(`Restore was not started. ${error.message} The saved Visit Records were not written.`);
+        return;
+      }
 
-     alert("Backup exported successfully!");
-     }
+      let originalRaw;
+      try {
+        originalRaw = window.localStorage.getItem("visitRecords");
+      } catch (cause) {
+        recoveryUnavailableReason = "The original Visit Records could not be read for safekeeping. Refresh the page; Restore from Backup is unavailable.";
+        recoveryInProgress = false;
+        renderVisitRecordsState(getVisitRecordsState());
+        setVisitStatusMessage(recoveryUnavailableReason);
+        return;
+      }
+      if (originalRaw === null) {
+        recoveryUnavailableReason = "The original visitRecords key is missing. This recovery route cannot safely replace it. Refresh the page.";
+        recoveryInProgress = false;
+        renderVisitRecordsState(getVisitRecordsState());
+        setVisitStatusMessage(recoveryUnavailableReason);
+        return;
+      }
+
+      clearRecoveryControls();
+      setVisitStatusMessage(`Backup contains ${backupData.visitRecords.length} Visit Records. The app will request a plain-text copy of the exact existing visitRecords value before replacement.`);
+      const controls = document.getElementById("visit-recovery-controls");
+      const downloadButton = document.createElement("button");
+      downloadButton.type = "button";
+      downloadButton.textContent = "Download original data copy (.txt)";
+      const acknowledgement = document.createElement("label");
+      acknowledgement.style.display = "block";
+      acknowledgement.style.marginTop = ".75rem";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.disabled = true;
+      const acknowledgementText = document.createTextNode(" I confirm that I have saved the downloaded original data copy.");
+      acknowledgement.append(checkbox, acknowledgementText);
+      const replaceButton = document.createElement("button");
+      replaceButton.type = "button";
+      replaceButton.textContent = "Replace all Visit Records";
+      replaceButton.disabled = true;
+      if (!d3UiApi?.canCoordinateWrites()) setVisitStatusMessage("Restore candidate is valid, but replacement requires shared Web Locks. No data was written.");
+      let downloadRequested = false;
+      downloadButton.addEventListener("click", () => {
+        if (downloadRequested) return;
+        try {
+          downloadOriginalVisitRecords(originalRaw);
+          downloadRequested = true;
+          checkbox.disabled = false;
+          downloadButton.disabled = true;
+          setVisitStatusMessage("The browser download was requested; the app cannot verify whether it was saved. Confirm only after saving the .txt original data copy.");
+        } catch (error) {
+          setVisitStatusMessage(`Could not request the original data copy download: ${error.message}`);
+        }
+      });
+      checkbox.addEventListener("change", () => { replaceButton.disabled = !d3UiApi?.canCoordinateWrites() || !downloadRequested || !checkbox.checked; });
+      replaceButton.addEventListener("click", async () => {
+        if (recoveryCommittedButUiFailed || !downloadRequested || !checkbox.checked || !recoveryInProgress) return;
+        const confirmed = confirm(`This backup contains ${backupData.visitRecords.length} Visit Records.\n\nThis will replace ALL current Visit Records; it will not merge them. Have you saved the original .txt data copy and do you want to continue?`);
+        if (!confirmed) {
+          recoveryInProgress = false;
+          input.value = "";
+          renderVisitRecordsState(getVisitRecordsState());
+          return;
+        }
+        downloadButton.disabled = true;
+        checkbox.disabled = true;
+        replaceButton.disabled = true;
+        setVisitStatusMessage("Restoring Visit Records. Keep this page open until the result is shown.");
+        let result;
+        let pageOperationToken = null;
+        try {
+          pageOperationToken = d3UiApi.beginPageOperation("RESTORING");
+          result = await d3UiApi.restoreFromError(backupData.visitRecords, originalRaw, `error-restore-${makeId()}`, pageOperationToken);
+          const readiness = d4OperationContract.completeD4VisitOperation({ result, operation: "Restore", controller: storageInitialisationController, readinessBarrier: applicationReadinessBarrier });
+          recoveryInProgress = false;
+          try { applyApplicationReadiness(readiness); }
+          catch (uiError) { throw Object.assign(new Error("The backup was committed and Cache was published, but the page could not finish rendering the current readiness state.", { cause: uiError }), { commitState: "COMMITTED", committed: true }); }
+          input.value = "";
+        } catch (error) {
+          if (error?.commitState === "COMMITTED") d3UiApi.markUiRenderingFailure(error);
+          handleRestoreFailure(error);
+          return;
+        } finally { if (pageOperationToken) d3UiApi.endPageOperation(pageOperationToken); }
+        alert(`Restore successful. ${result.recordCount} Visit Records are ready.`);
+      });
+      controls.append(downloadButton, acknowledgement, replaceButton);
+    }
+
+    function handleRestoreFailure(error) {
+      const committed = error?.commitState === "COMMITTED" || Boolean(error?.committed);
+      const unknown = error?.commitState === "UNKNOWN";
+      if (committed || unknown) {
+        if (committed) d3UiApi?.markUiRenderingFailure(error);
+        recoveryCommittedButUiFailed = true;
+        recoveryInProgress = true;
+        recordsUiReady = false;
+        document.body.dataset.visitUiState = "ERROR";
+        setVisitStatusMessage(`${unknown ? "The backup write outcome could not be confirmed." : "The backup was written but recovery did not finish."} ${error.message || ""} Refresh and inspect the stored data before continuing. The app did not retry or roll back the write.`);
+        clearRecoveryControls();
+        setVisitRecordActionsEnabled(false);
+        console.error("Visit Records restore committed but could not be fully verified:", error);
+        return;
+      }
+      recoveryInProgress = false;
+      renderVisitRecordsState(getVisitRecordsState());
+      setVisitStatusMessage(`Restore did not replace the stored Visit Records. ${error?.message || "Unknown failure."}`);
+      console.error("Visit Records restore failed before a confirmed write:", error);
+    }
+
+    function setVisitRecordActionsEnabled(enabled = true) {
+      const forceDisabled = enabled === false;
+      const operationStatus = d3UiApi?.getOperationState?.();
+      const integrity = operationStatus?.integrity || { trusted: true, issue: null };
+      const pageBusy = pageMutationBusy || importInProgress || recoveryInProgress || Boolean(operationStatus?.operation && operationStatus.operation !== "IDLE");
+      const actions = d5OperationState?.getD5ActionAvailability({
+        visitStatus: getVisitRecordsState().status,
+        trackStatus: applicationReadinessBarrier?.getState().tracks.status,
+        forceDisabled,
+        pageBusy,
+        cacheTrusted: integrity.trusted,
+        recoveryInProgress,
+        commitReviewRequired: recoveryCommittedButUiFailed || storageCheckUiFailed || Boolean(operationStatus?.paused),
+        canMutate: !forceDisabled && !pageBusy && Boolean(d3UiApi?.canMutate()),
+        backupEnabled: D4_BACKUP_OPERATIONS_ENABLED
+      }) || { exportEnabled: false, importEnabled: false, trackDependentEnabled: false, directoryEnabled: false, visitedFilterEnabled: false };
+      const exportButton = document.getElementById("export-backup-button");
+      if (exportButton) exportButton.disabled = forceDisabled || !actions.exportEnabled;
+      const importButton = document.getElementById("import-backup-button");
+      if (importButton) importButton.disabled = forceDisabled || !actions.importEnabled;
+      const backupInput = document.getElementById("backup-file");
+      if (backupInput) backupInput.disabled = forceDisabled || !actions.importEnabled;
+      document.querySelectorAll(".track-visit-toggle, .track-stats-add-visit, .history-swipe-edit, .history-swipe-delete, .visit-record-menu button, .visit-record-menu-button, .visit-record-nav .track-detail-back").forEach(control => { control.disabled = forceDisabled || !actions.trackDependentEnabled; });
+      const mapButton = document.getElementById("map-view-button");
+      if (mapButton) mapButton.disabled = forceDisabled || !(actions.directoryEnabled && trackData.length > 0);
+      const visitedFilter = document.getElementById("visited-filter");
+      if (visitedFilter) visitedFilter.disabled = forceDisabled || !actions.visitedFilterEnabled;
+      renderExplicitStorageCheck(operationStatus);
+    }
+
+    function renderExplicitStorageCheck(operationStatus = d3UiApi?.getOperationState?.()) {
+      const container = document.getElementById("visit-integrity-controls");
+      if (!container) return;
+      const integrity = operationStatus?.integrity;
+      const needsCheck = Boolean(operationStatus?.paused || integrity?.issue || integrity?.commitState || recoveryCommittedButUiFailed || storageCheckUiFailed);
+      container.replaceChildren();
+            const controllerStatus = getVisitRecordsState().status;
+      const sourceKind = d2Runtime?.getSourceState?.()?.kind;
+      const unknownRecoveryCheck = controllerStatus === "ERROR"
+        && operationStatus?.pauseCommitState === "UNKNOWN"
+        && ["RECOVERY_REQUIRED", "INDEXEDDB_PRIMARY"].includes(sourceKind);
+      if ((!needsCheck || (controllerStatus === "ERROR" && !unknownRecoveryCheck)) || sourceKind === "LEGACY_MAINTENANCE_REQUIRED") return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Check saved Visit Records";
+      button.disabled = Boolean(pageMutationBusy || recoveryInProgress);
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        setVisitStatusMessage("Checking the saved Visit Records under the shared write lock…");
+        try {
+          const checked = await d3UiApi.reconcile();
+          recoveryCommittedButUiFailed = false;
+          recoveryInProgress = false;
+          try {
+            const readiness = applicationReadinessBarrier.updateVisitState(storageInitialisationController.getState());
+            applyApplicationReadiness(readiness);
+            if (readiness.tracks.status === "READY") updateAllViews();
+            storageCheckUiFailed = false;
+            setVisitStatusMessage(`Saved Visit Records were read and validated (${checked.count} records). The page view is current. This does not determine whether an earlier uncertain operation committed.`);
+            setVisitRecordActionsEnabled(true);
+          } catch (uiError) {
+            storageCheckUiFailed = true;
+            d3UiApi.markStorageCheckUiFailure(uiError);
+            recordsUiReady = false;
+            document.body.dataset.visitUiState = "ERROR";
+            setVisitRecordActionsEnabled(false);
+            setVisitStatusMessage(`Storage inspection succeeded (${checked.count} records), but the page could not update its readiness or views. No data was written. Actions remain paused; check again after reviewing the page error.`);
+            console.error("Storage was checked successfully but readiness/UI update failed:", uiError);
+            renderExplicitStorageCheck(d3UiApi.getOperationState());
+          }
+        } catch (error) {
+          setVisitStatusMessage(`Saved Visit Records could not be confirmed. Changes remain paused. ${error?.message || "No data was changed."}`);
+          console.error("Explicit Visit Records check failed:", error);
+          renderExplicitStorageCheck(d3UiApi.getOperationState());
+        }
+      });
+      container.append(button);
+    }
+
+    function handleManagedServiceStatus(operationStatus) {
+      const integrity = operationStatus?.integrity || { trusted: true };
+      if (!integrity.trusted) {
+        recordsUiReady = false;
+        const issue = integrity.issue;
+        document.body.dataset.visitUiState = issue ? "ERROR" : "LOADING";
+        setVisitStatusMessage(issue?.code === "EXTERNAL_STORAGE_KEY_MISSING"
+          ? "The visitRecords key disappeared while this page was open. The previous Cache was not replaced and no empty array was written. Check the saved data before continuing."
+          : issue
+            ? `Visit Records require an explicit storage check. ${issue.message || "No empty data was published."}`
+            : "Visit Records are being checked after a storage change. Data controls remain unavailable until a trusted snapshot is ready.");
+        setVisitRecordActionsEnabled(false);
+        return;
+      }
+      setVisitRecordActionsEnabled(true);
+    }
+
+    function markOpenEditDraftAfterExternalRefresh() {
+      const form = document.querySelector(".visit-form[data-edit-record-id]");
+      if (!form) return;
+      const id = form.dataset.editRecordId;
+      const latest = d3UiApi.getById(id);
+      const conflict = d5EditConflictTools.getExternalEditConflict(form.dataset.editExpectedRevision, latest);
+      const status = form.querySelector(".crud-form-status");
+      const preview = form.querySelector(".external-record-review");
+      if (conflict.kind === "UNCHANGED") {
+        preview?.remove();
+        if (status?.dataset.externalConflict === "true") { status.textContent = ""; delete status.dataset.externalConflict; }
+        return;
+      }
+      if (status) {
+        status.dataset.externalConflict = "true";
+        status.textContent = conflict.kind === "DELETED"
+        ? "This record was deleted in another tab. Your draft is retained and will not be recreated. Close only when you have reviewed the saved state."
+        : "This record changed in another tab. Your draft and original revision are retained; saving will be rejected until you review the latest saved record.";
+      }
+      if (conflict.kind === "DELETED") { preview?.remove(); return; }
+      const details = preview || document.createElement("details"); details.className = "external-record-review";
+      const summary = document.createElement("summary"); summary.textContent = "View latest saved record (read only)";
+      const pre = details.querySelector("pre") || document.createElement("pre");
+      summary.textContent = `View latest saved record (revision ${conflict.currentRevision})`;
+      pre.textContent = JSON.stringify(conflict.latestRecord, null, 2);
+      if (!preview) { details.append(summary, pre); status?.after(details); }
+      else { details.replaceChildren(summary, pre); }
+    }
+
+    function renderStorageSourceChoice(state) {
+      const panel = document.getElementById("storage-source-choice"); if (!panel) return;
+      const source = state?.source || d2Runtime?.getSourceState?.();
+      if (!["NEW_INSTALL", "SOURCE_CHOICE_REQUIRED"].includes(source?.kind)) { panel.hidden = true; return; }
+      panel.hidden = false; const count = source.evidence?.localStorage?.recordCount;
+      document.getElementById("storage-source-choice-message").textContent = source.kind === "NEW_INSTALL"
+        ? "No visit records have been saved in this browser. Choose Local Storage to initialise an empty records list. Nothing will be created until you choose."
+        : `Existing Local Storage records were found${Number.isSafeInteger(count) ? ` (${count})` : ""}. Choose Local Storage to keep this data unchanged and continue.`;
+      const button = document.getElementById("choose-local-storage-button");
+      button.hidden = source.evidence?.indexedDB?.state !== "ABSENT";
+      button.disabled = !d2Runtime?.coordinator?.getStatus?.().webLocksAvailable;
+      document.getElementById("storage-source-choice-error").textContent = button.disabled ? "This browser cannot safely coordinate storage changes, so no records were changed." : "";
+    }
+    function renderVisitRecordsState(state) {
+      document.body.dataset.visitState = state.status;
+      const status = document.getElementById("visit-data-status");
+      if (!status) return;      if (state.status === "NEW_INSTALL" || state.status === "SOURCE_CHOICE_REQUIRED") {
+        document.body.dataset.visitUiState = "LOADING"; setVisitStatusMessage("Choose a storage location to continue. No records have been changed.");
+        clearRecoveryControls(); renderStorageSourceChoice(state); setVisitRecordActionsEnabled(false); return;
+      }
+      renderStorageSourceChoice(state);
+
+      if (state.status === "LOADING") {
+        document.body.dataset.visitUiState = "LOADING";
+        setVisitStatusMessage(recoveryInProgress ? "Restoring Visit Records…" : "Loading visit records…");
+        clearRecoveryControls();
+      } else if (state.status === "ERROR") {
+        document.body.dataset.visitUiState = "ERROR";
+        const detail = state.error && state.error.message ? " " + state.error.message : "";
+        setVisitStatusMessage("Visit records could not be loaded. Saved data was left unchanged. Visit Record actions, Import, and Export are disabled." + detail);
+        renderRestoreEntry();
+        renderLegacyMaintenanceEntry();
+        renderIndexedDBRecoveryEntry();
+      } else if (state.status === "READY") {
+        if (!recordsUiReady) {
+          document.body.dataset.visitUiState = "LOADING";
+          setVisitStatusMessage("Preparing visit record views…");
+          clearRecoveryControls();
+        } else {
+          document.body.dataset.visitUiState = "READY";
+          setVisitStatusMessage("");
+          clearRecoveryControls();
+        }
+      } else {
+        document.body.dataset.visitUiState = "LOADING";
+        setVisitStatusMessage("Loading visit records…");
+      }
+      setVisitRecordActionsEnabled(state.status === "READY");
+    }
+
+    function requireVisitRecordsReady(operation, notifyUser = true, { requiresTracks = true } = {}) {
+      const state = getVisitRecordsState();
+      const tracksReady = applicationReadinessBarrier?.getState().tracks.status === "READY";
+      const integrity = d3UiApi?.getOperationState?.().integrity;
+      const trusted = integrity?.trusted !== false;
+      if (state.status === "READY" && trusted && !pageMutationBusy && (!requiresTracks || (recordsUiReady && tracksReady)) && !recoveryInProgress && !recoveryCommittedButUiFailed) return true;
+      if (notifyUser) {
+        const message = recoveryInProgress
+          ? "Visit records are being restored. Please wait until recovery completes."
+          : !trusted
+          ? "Visit records are being checked after a storage change. No unverified snapshot is available for this operation."
+          : state.status === "ERROR"
+          ? "Visit records are unavailable. Saved data was left unchanged and record operations are disabled."
+          : "Visit records are still loading. Please try again when loading is complete.";
+        alert(message);
+      }
+      return false;
+    }
+
+    async function initializeVisitData() {
+      if (!storageInitialisationController) throw new Error("D2 Runtime was not created before Visit initialization.");
+      try {
+        renderVisitRecordsState(storageInitialisationController.getState());
+        const state = await storageInitialisationController.initialize();
+        // Publish Visit-only action availability as soon as its managed Controller is ready.
+        // The combined readiness barrier still keeps Track-dependent views and mutations gated.
+        renderVisitRecordsState(state);
+        return state;
+      } catch (error) {
+        storageInitialisationFailure = error;
+        renderVisitRecordsState(getVisitRecordsState());
+        throw error;
+      }
+    }
+
+    function saveVisitRecords(_candidate, { notify = true } = {}) {
+      if (!D2_MUTATIONS_ENABLED) { if (notify) alert("This integration development build is read-only; Visit Records were not changed."); return false; }
+      throw new Error("No integrated writer is enabled in this D2 candidate.");
+    }
+
+    function addVisitRecord(_record) { if (!D2_MUTATIONS_ENABLED) return false; return false; }
+
+    function updateVisitRecord(_record) { if (!D2_MUTATIONS_ENABLED) return false; return false; }
+
+    function deleteVisitRecord(_id) { if (!D2_MUTATIONS_ENABLED) return false; return false; }
+
+
+    function refreshMigrationControls() {
+      const container = document.getElementById("storage-migration-controls"); if (!container) return;
+      container.hidden = d2Runtime?.getSourceState?.().kind !== "LOCAL_PRIMARY";
+      const checkbox = document.getElementById("migration-backup-saved"); const button = document.getElementById("start-storage-migration-button");
+      if (button) button.disabled = !checkbox?.checked || !d3UiApi?.canMutate();
+    }
+    async function beginStorageMigration() {
+      const checkbox = document.getElementById("migration-backup-saved"); if (!checkbox?.checked || !d3UiApi?.canMutate()) return;
+      if (!confirm("The saved backup is your separate recovery copy. The original Local Storage records will be kept. Continue with the verified copy and storage switch?")) return;
+      if (!confirm("Confirm the final switch: IndexedDB will become the active storage source after verification. Continue?")) return;
+      const button = document.getElementById("start-storage-migration-button"); const status = document.getElementById("storage-migration-status");
+      button.disabled = true; checkbox.disabled = true; status.textContent = "Checking the source and preparing the verified copy…";
+      try { const result = await d2Runtime.migrateToIndexedDB({ sourceChoiceConfirmed: true, switchConfirmed: true }); const state = d2Runtime.controller.getState();
+        const ready = applicationReadinessBarrier.updateVisitState(state); renderVisitRecordsState(state); applyApplicationReadiness(ready);
+        status.textContent = `Storage move completed. ${result.migration.recordCount} records were verified; the original Local Storage data was kept.`;
+      } catch (error) { status.textContent = `Storage migration needs checking. No Local Storage records were removed. ${error?.message || ""}`; console.error("Storage migration requires review:", error); }
+      finally { refreshMigrationControls(); }
+    }    async function exportBackup() {
+      if (!D4_BACKUP_OPERATIONS_ENABLED || !requireVisitRecordsReady("Export", true, { requiresTracks: false })) return;
+      const button = document.querySelector(".backup-section button");
+      if (button?.disabled) return;
+      if (button) button.disabled = true;
+      setVisitRecordActionsEnabled(true);
+      try {
+        let timeout;
+        const abortController = new AbortController();
+        const snapshotPromise = d3UiApi.getExportSnapshot({ signal: abortController.signal });
+        const snapshot = await Promise.race([snapshotPromise, new Promise((_, reject) => { timeout = setTimeout(() => { abortController.abort(); reject(Object.assign(new Error("Export could not obtain a trusted committed snapshot before the bounded wait expired."), { code: "EXPORT_SNAPSHOT_TIMEOUT" })); }, 5000); })]).finally(() => clearTimeout(timeout));
+        const backupData = d4BackupFormat.createV14BackupEnvelope(snapshot);
+        const json = JSON.stringify(backupData, null, 2);
+        const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+        const now = new Date();
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `my-track-passport-backup-${todayString()}-${String(now.getHours()).padStart(2, "0")}-${String(now.getMinutes()).padStart(2, "0")}.json`;
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        alert("Backup exported successfully!");
+        const savedBackup = document.getElementById("migration-backup-saved"); if (d2Runtime?.getSourceState?.().kind === "LOCAL_PRIMARY" && savedBackup) savedBackup.disabled = false; refreshMigrationControls();
+      } catch (error) {
+        setVisitStatusMessage(`Export was not completed. ${error?.message || "A trusted snapshot was unavailable."}`);
+        console.error("Visit Records export failed:", error);
+      } finally {
+        if (button && isVisitRecordsReady() && !recoveryInProgress && !recoveryCommittedButUiFailed && !d3UiApi?.getOperationState().paused) button.disabled = false;
+        setVisitRecordActionsEnabled(true);
+      }
+    }
 
      
 async function importBackup(event) {
+  if (!D4_BACKUP_OPERATIONS_ENABLED) { if (event?.target) event.target.value = ""; alert("Import is disabled in this integration build."); return; }
+  if (!requireVisitRecordsReady("Import", true, { requiresTracks: false })) {
+    if (event?.target) event.target.value = "";
+    return;
+  }
   const file = event.target.files[0];
 
   if (!file) return;
+  if (importInProgress) return;
+  importInProgress = true;
+  event.target.disabled = true;
+  const importButton = document.getElementById("import-backup-button");
+  if (importButton) importButton.disabled = true;
+  let pageOperationToken = null;
 
   try {
+    pageOperationToken = d3UiApi.beginPageOperation("IMPORTING");
     // Read the selected JSON file
     const text = await file.text();
 
-    // Convert JSON text into JavaScript data
-    const backupData = JSON.parse(text);
+    // Share the same version compatibility, migration and validation path as recovery.
+    const backupData = parseAndValidateBackupText(text);
 
-    // Validate the full candidate before changing the current records.
-    if (
-      !backupData ||
-      typeof backupData !== "object" ||
-      backupData.app !== "My Track Passport" ||
-      ![1, 14].includes(backupData.version) ||
-      !Array.isArray(backupData.visitRecords)
-    ) {
-      throw new Error("This is not a valid or supported My Track Passport backup file.");
-    }
-
-
-    backupData.visitRecords = migrateVisitRecords(backupData.visitRecords);
-    validateVisitRecords(backupData.visitRecords);
-
-    // Ask for confirmation before replacing existing data
+    // Capture the exact dataset revision the user is about to confirm.
+    const importTicket = d3UiApi.prepareImport(backupData.visitRecords, pageOperationToken);
     const confirmed = confirm(
       `This backup contains ${backupData.visitRecords.length} visit records.\n\n` +
       "Importing will replace ALL your current visit records.\n\n" +
       "Have you exported your current data and do you want to continue?"
     );
 
-    if (!confirmed) return;
-
-    // Save first; only commit in-memory state after storage confirms success.
-    if (!saveVisitRecords(backupData.visitRecords, { replaceInvalid: true, notify: false })) throw new Error("The backup passed validation, but could not be saved. Current records were retained.");
-    visitRecords = backupData.visitRecords;
-    recordsLoadState = { ok: true, records: visitRecords };
-
-    updateAllViews();
-
-    alert(
-      `Import successful!\n${visitRecords.length} visit records restored.`
-    );
+    if (!confirmed) { d3UiApi.cancelImport(importTicket); return; }
+    const result = await d3UiApi.commitConfirmedImport(importTicket, `normal-import-${makeId()}`, pageOperationToken);
+    d4OperationContract.requireCommittedCachePublished(result, "Import");
+    try {
+      updateAllViews();
+      alert(`Import successful!\n${result.recordCount} visit records restored.`);
+    } catch (uiError) {
+      d3UiApi.markUiRenderingFailure(uiError);
+      setVisitStatusMessage("The backup was saved, but the page could not finish refreshing. Do not import it again; refresh the page after reviewing the saved data.");
+      console.error("Import committed but UI refresh failed:", uiError);
+    }
 
   } catch (error) {
-    alert("Import failed: " + error.message);
+    if (error?.commitState === "UNKNOWN" || error?.commitState === "COMMITTED") {
+      setVisitStatusMessage(`Import outcome ${error.commitState} requires review. Do not retry or roll back; inspect stored data before continuing. ${error.message || ""}`);
+    } else alert("Import failed: " + error.message);
 
   } finally {
     // Allow the same file to be selected again
     event.target.value = "";
+    if (pageOperationToken) d3UiApi.endPageOperation(pageOperationToken);
+    importInProgress = false;
+    setVisitRecordActionsEnabled(true);
+    event.target.disabled = !d5OperationState.getD5ActionAvailability({ visitStatus: getVisitRecordsState().status, trackStatus: applicationReadinessBarrier?.getState().tracks.status, cacheTrusted: d3UiApi?.getOperationState().integrity.trusted, pageBusy: false, canMutate: Boolean(d3UiApi?.canMutate()), backupEnabled: D4_BACKUP_OPERATIONS_ENABLED }).importEnabled;
+    if (importButton) importButton.disabled = event.target.disabled;
   }
 }
 
@@ -2357,6 +2752,7 @@ function calculateStatistics(records) {
 const trackStatsAddVisitButtons = new WeakSet();
 
 function updateTrackCard(card) {
+  if (!isVisitRecordsReady()) return;
   const trackId = card.dataset.trackId;
   const status = card.querySelector(".status");
   const visits = getTrackVisits(trackId);
@@ -2477,6 +2873,7 @@ if (details) {
 
 
 function updateCount() {
+  if (!isVisitRecordsReady()) return;
   const cards = [...document.querySelectorAll("#track-list-view > .track-card")];
   // Count unique tracks visited
   const visited = new Set(
@@ -2588,6 +2985,7 @@ function matchesTrackFilters(card, includeSearch = false) {
 }
 
 function filterTracks() {
+  if (!isVisitRecordsReady()) return;
   document.querySelectorAll("#track-list-view > .track-card").forEach(card => {
     card.style.display = matchesTrackFilters(card, true) ? "" : "none";
   });
@@ -2616,6 +3014,10 @@ function filterTracks() {
     }
 
     function openVisitForm(button, recordToEdit = null, targetContainer = null) {
+      if (!d3UiApi?.canMutate()) { alert("Add and Edit are unavailable until Visit Records are READY and the shared write lock is available."); return; }
+      if (!requireVisitRecordsReady(recordToEdit ? "Edit Visit" : "Add Visit")) return;
+      const editBase = recordToEdit ? d3EditTools.captureEditBase(recordToEdit, d3UiApi.getRevision(recordToEdit.id)) : null;
+      if (editBase) recordToEdit = editBase.snapshot;
       const card = button && button.closest(".track-card")
         ? button.closest(".track-card")
         : (recordToEdit
@@ -2659,6 +3061,9 @@ if (!targetContainer && button &&
   button.textContent = "Cancel";
 }
       const form = document.createElement("form"); form.className = "visit-form";
+      if (editBase) { form.dataset.editRecordId = editBase.id; form.dataset.editExpectedRevision = editBase.expectedRevision; }
+      const eventIdentity = d3EditTools.createEventIdentityMap();
+      let submitLifecycle = null;
       const trackName = card.dataset.trackName ||
         card.querySelector(".track-card-summary h3")?.textContent.trim() ||
         card.querySelector("h3")?.textContent.trim() ||
@@ -2727,6 +3132,44 @@ const save = document.createElement("button");
 save.type = "submit"; 
 save.textContent = recordToEdit ? "Update visit" : "Save visit";
 actions.append(save);
+const operationStatus = document.createElement("p"); operationStatus.className = "crud-form-status"; operationStatus.setAttribute("role", "status"); operationStatus.setAttribute("aria-live", "polite"); operationStatus.style.minHeight = "1.4em";
+const saveButton = save;
+      let pageOperationToken = null;
+      const lifecycleApi = {
+        canMutate: () => d3UiApi.canMutate() || d3UiApi.isPageOperationOwner(pageOperationToken),
+        markUiRenderingFailure: error => d3UiApi.markUiRenderingFailure(error),
+        markCommitReviewRequired: (error, state) => d3UiApi.markCommitReviewRequired(error, state)
+      };
+submitLifecycle = d3CommitTools.createD3CommitLifecycle({
+  api: lifecycleApi,
+  getControls: () => form.querySelectorAll("input,select,textarea,button"),
+  onFailure: (error, commitState) => {
+    if (commitState === "UNKNOWN") {
+      operationStatus.textContent = "Save outcome is unknown. Changes are paused pending explicit storage review. Your form draft is retained.";
+      saveButton.textContent = "Review save status";
+    } else if (commitState === "COMMITTED") {
+      operationStatus.textContent = "The record was committed, but Cache publication is not confirmed. Do not retry this operation.";
+      saveButton.textContent = "Saved; review required";
+    } else if (error?.code === "STALE_RECORD") {
+      operationStatus.textContent = "This record changed after editing began. Your draft is retained; reload the current record and reapply your changes before saving.";
+      saveButton.textContent = recordToEdit ? "Update visit" : "Save visit";
+    } else if (error?.code === "RECORD_NOT_FOUND") {
+      operationStatus.textContent = "This record no longer exists. Your draft is retained and was not recreated.";
+      saveButton.textContent = recordToEdit ? "Update visit" : "Save visit";
+    } else {
+      operationStatus.textContent = "Not saved. " + (error?.message || "The operation failed before a confirmed write.") + " Your form draft is retained.";
+      saveButton.textContent = recordToEdit ? "Update visit" : "Save visit";
+    }
+    setVisitRecordActionsEnabled(true);
+    console.error("CRUD Service operation failed.", error);
+  },
+  onUiFailure: error => {
+    operationStatus.textContent = "The record was saved, but this form could not finish updating. Do not submit again; review saved data before continuing.";
+    saveButton.textContent = "Saved; review required";
+    setCrudOperationMessage("The Visit Record was committed, but the page could not be refreshed. Do not submit it again; review saved data before continuing.");
+    console.error("Committed CRUD operation; post-commit UI handling failed.", error);
+  }
+});
 
 if (recordToEdit) {
   const cancel = document.createElement("button");
@@ -2760,6 +3203,7 @@ if (recordToEdit) {
 }
 
 form.appendChild(actions);
+form.appendChild(operationStatus);
 
      function renderModeFields() {
       // Preserve the currently selected date before rebuilding the fields
@@ -3028,6 +3472,7 @@ if (totalDurationSeconds != null) {
             savedEvents.forEach((saved, index) => {
               const row = rows[index];
               if (!row) return;
+              eventIdentity.bind(row, saved);
 
 const eventStartTimeInput =
   row.querySelector(".competition-event-start-time");
@@ -3085,8 +3530,9 @@ if (eventStartTimeInput) {
       const athleteFieldsAfterLoad = fields.querySelector(".athlete-fields");
       if (athleteFieldsAfterLoad) athleteFieldsAfterLoad.querySelectorAll("input,select,textarea").forEach(control => { control.disabled = !selectedRoles.has("athlete"); });
 
-      form.addEventListener("submit", event => {
+      form.addEventListener("submit", async event => {
         event.preventDefault();
+        if (submitLifecycle.isBusyOrClosed()) return;
         const date = fields.querySelector(".visit-date")?.value;
         if (!date) { alert("Please select the visit date."); return; }
         let record;
@@ -3121,6 +3567,7 @@ if (eventStartTimeInput) {
   }
 
   record = createVisitRecord(card.dataset.trackId, "training", {
+    ...(recordToEdit ? { id: recordToEdit.id } : {}),
     date,
     ...(selectedRoles.has("participant") ? { distanceMetres: Math.round(km * 1000) } : {}),
     startTime: startTime || null,
@@ -3133,7 +3580,7 @@ if (eventStartTimeInput) {
           const eventName = fields.querySelector(".event-name").value.trim();
           if (!eventName) { alert("Please enter the competition name."); return; }
           if (!selectedRoles.has("athlete")) {
-            record = createVisitRecord(card.dataset.trackId, "competition", { date, eventName });
+            record = createVisitRecord(card.dataset.trackId, "competition", { ...(recordToEdit ? { id: recordToEdit.id } : {}), date, eventName });
           } else {
           
           const rows = [...fields.querySelectorAll(".event-row")];
@@ -3277,10 +3724,12 @@ if (warmupOnTrack) {
   }
 }
 
+const preservedEvents = recordToEdit ? eventIdentity.merge(rows, events) : events;
 record = createVisitRecord(card.dataset.trackId, "competition", {
+  ...(recordToEdit ? { id: recordToEdit.id } : {}),
   date,
   eventName,
-  events,
+  events: preservedEvents,
   warmupOnTrack,
   warmupDistanceMetres: Math.round(warmupKm * 1000),
   warmupDurationSeconds
@@ -3293,64 +3742,40 @@ record = createVisitRecord(card.dataset.trackId, "competition", {
         record.roles = [...selectedRoles];
         record.notes = notesInput.value.trim();
         record.updatedAt = new Date().toISOString();
-        let saved = false;
-        if (recordToEdit) {
-          const previousMode = getVisitMode(recordToEdit);
-          const priorData = { ...recordToEdit };
-          if (previousMode !== mode.value) for (const key of ["distanceMetres","startTime","durationMinutes","durationSeconds","eventName","events","warmupOnTrack","warmupDistanceMetres","warmupDurationMinutes","warmupDurationSeconds"]) delete priorData[key];
-          else if (previousMode === "training" && !selectedRoles.has("participant")) delete priorData.distanceMetres;
-          else if (previousMode === "competition" && !selectedRoles.has("athlete")) for (const key of ["events","warmupOnTrack","warmupDistanceMetres","warmupDurationMinutes","warmupDurationSeconds"]) delete priorData[key];
-          if (previousMode === "competition" && mode.value === "competition") delete priorData.warmupDurationMinutes;
-          record = { ...priorData, ...record };
-          if (previousMode === "training" && mode.value === "training") delete record.durationMinutes;
-          delete record.type;
-          record.id = recordToEdit.id;
-          record.createdAt = recordToEdit.createdAt || record.createdAt;
-          saved = updateVisitRecord(record);
-        } else {
-          saved = addVisitRecord(record);
-        }
-        if (!saved) return;
-
-container.style.display = "none";
-container.replaceChildren();
-
-if (!targetContainer) {
-  const visitToggle = card.querySelector(".track-visit-toggle");
-  if (visitToggle) visitToggle.textContent = "Add visit";
-
-  // Automatically open the records panel after saving
-  const recordsPanel = card.querySelector(".track-records-panel");
-  const historyToggle = card.querySelector(".track-history-toggle");
-  const stats = card.querySelector(".track-stats");
-if (stats) {
-  stats.style.display = "block";
-}
-
-  if (recordsPanel) {
-    recordsPanel.style.display = "block";
-  }
-
-  const detailSubpage = card.querySelector(".track-detail-subpage");
-  if (detailSubpage) {
-    detailSubpage.dataset.mode = "records";
-    document.querySelector("#track-detail-page .track-detail-nav h2").textContent =
-      "Visit records";
-  }
-
-  if (historyToggle) {
-    historyToggle.textContent = "View records";
-  }
-
-  card.querySelector(".track-details").style.display = "block";
-}
-
-updateAllViews();
-if (targetContainer?.classList.contains("visit-detail-edit-container")) renderVisitRecordDetailPage();
-
-
-      });
-      container.appendChild(form);
+        const operationId = d3UiApi.createRecordId();
+        if (recordToEdit) record = d3EditTools.mergeEditedRecord(editBase, record, { previousMode: getVisitMode(editBase.snapshot), nextMode: mode.value, roles: [...selectedRoles], updatedAt: new Date().toISOString() });
+        saveButton.textContent = recordToEdit ? "Saving update…" : "Saving…";
+        operationStatus.textContent = recordToEdit ? "Saving update…" : "Saving…";
+        pageOperationToken = d3UiApi.beginPageOperation(recordToEdit ? "EDITING" : "ADDING");
+        pageMutationBusy = true;
+        setVisitRecordActionsEnabled(false);
+        try { await submitLifecycle.run({
+          submit: () => recordToEdit ? d3UiApi.update(record, editBase.expectedRevision, operationId, pageOperationToken) : d3UiApi.add(record, operationId, pageOperationToken),
+          afterCommit: () => {
+            updateAllViews();
+            container.style.display = "none";
+            container.replaceChildren();
+            if (!targetContainer) {
+              const visitToggle = card.querySelector(".track-visit-toggle");
+              if (visitToggle) visitToggle.textContent = "Add visit";
+              const recordsPanel = card.querySelector(".track-records-panel");
+              const historyToggle = card.querySelector(".track-history-toggle");
+              const stats = card.querySelector(".track-stats");
+              if (stats) stats.style.display = "block";
+              if (recordsPanel) recordsPanel.style.display = "block";
+              const detailSubpage = card.querySelector(".track-detail-subpage");
+              if (detailSubpage) {
+                detailSubpage.dataset.mode = "records";
+                document.querySelector("#track-detail-page .track-detail-nav h2").textContent = "Visit records";
+              }
+              if (historyToggle) historyToggle.textContent = "View records";
+              card.querySelector(".track-details").style.display = "block";
+            }
+            if (targetContainer?.classList.contains("visit-detail-edit-container")) renderVisitRecordDetailPage();
+            setCrudOperationMessage(recordToEdit ? "Visit record updated." : "Visit record saved.");
+          }
+        }); } finally { pageMutationBusy = false; d3UiApi.endPageOperation(pageOperationToken); pageOperationToken = null; setVisitRecordActionsEnabled(true); }
+      });      container.appendChild(form);
       container.scrollIntoView({behavior:"smooth",block:"nearest"});
     }
 
@@ -3432,6 +3857,59 @@ if (targetContainer?.classList.contains("visit-detail-edit-container")) renderVi
       });
     }
 
+    function setCrudOperationMessage(message) {
+      const node = document.getElementById("crud-operation-status"); if (!node) return;
+      node.textContent = message; clearTimeout(crudOperationMessageTimer);
+      crudOperationMessageTimer = setTimeout(() => { if (node.textContent === message) node.textContent = ""; }, 7000);
+    }
+    async function deleteVisitRecordThroughService(record, { closeDetail = false } = {}) {
+      if (!record) return false;
+      if (pageMutationBusy || importInProgress || recoveryInProgress) return false;
+      const existing = pendingDeleteOperations.get(record.id); if (existing) return existing;
+      if (!d3UiApi?.canMutate()) return false;
+      const expectedRevision = d3UiApi.getRevision(record.id);
+      if (!expectedRevision) { setCrudOperationMessage("This Visit Record is no longer available. Refresh the view before deleting."); return false; }
+      const operationId = d3UiApi.createRecordId();
+      let pageOperationToken = null;
+      const task = (async () => {
+        if (!confirm("Delete this visit record? This cannot be undone.")) return false;
+        pageOperationToken = d3UiApi.beginPageOperation("DELETING");
+        setCrudOperationMessage("Deleting Visit Record…");
+        const controls = () => document.querySelectorAll(".track-visit-toggle, .track-stats-add-visit, .history-swipe-edit, .history-swipe-delete, .visit-record-menu button, .visit-record-menu-button, .visit-record-nav .track-detail-back");
+        const lifecycle = d3CommitTools.createD3CommitLifecycle({
+          api: {
+            canMutate: () => d3UiApi.canMutate() || d3UiApi.isPageOperationOwner(pageOperationToken),
+            markUiRenderingFailure: error => d3UiApi.markUiRenderingFailure(error),
+            markCommitReviewRequired: (error, state) => d3UiApi.markCommitReviewRequired(error, state)
+          },
+          getControls: controls,
+          onFailure: (error, state) => {
+            setCrudOperationMessage(state === "UNKNOWN" ? "Delete outcome is unknown; further changes are paused for explicit review." : state === "COMMITTED" ? "The record was committed, but Cache publication is not confirmed. Do not retry." : error?.code === "STALE_RECORD" ? "The record changed before deletion; no replacement was written." : "Delete not completed. " + (error?.message || "Please review the record and try again."));
+            console.error("CRUD delete failed.", error);
+          },
+          onUiFailure: error => {
+            setCrudOperationMessage("The record was deleted, but the page could not finish updating. Do not repeat the delete; review saved data.");
+            console.error("Committed delete; post-commit UI handling failed.", error);
+          }
+        });
+        pageMutationBusy = true;
+        setVisitRecordActionsEnabled(false);
+        const result = await lifecycle.run({
+          submit: () => d3UiApi.deleteById(record.id, expectedRevision, operationId, pageOperationToken),
+          afterCommit: () => {
+            updateAllViews();
+            if (closeDetail) { document.getElementById("visit-record-detail-page").classList.remove("is-open"); currentVisitDetailId = null; }
+            setCrudOperationMessage("Visit Record deleted.");
+          }
+        });
+        pageMutationBusy = false;
+        setVisitRecordActionsEnabled(true);
+        return result.lifecycle === "COMMITTED";
+      })();
+      pendingDeleteOperations.set(record.id, task);
+      try { return await task; } finally { pageMutationBusy = false; if (pageOperationToken) d3UiApi.endPageOperation(pageOperationToken); setVisitRecordActionsEnabled(true); if (pendingDeleteOperations.get(record.id) === task) pendingDeleteOperations.delete(record.id); }
+    }
+
     function makeSwipeableVisitRecord(item, record, origin) {
       const wrapper = document.createElement("div");
       wrapper.className = "history-swipe-container";
@@ -3455,9 +3933,10 @@ if (targetContainer?.classList.contains("visit-detail-edit-container")) renderVi
       deleteButton.setAttribute("aria-label", "Delete visit record");
       deleteButton.addEventListener("click", event => {
         event.stopPropagation();
-        if (confirm("Delete this visit record? This cannot be undone.") && deleteVisitRecord(record.id)) updateAllViews();
+        void deleteVisitRecordThroughService(record);
       });
       actions.append(editButton, deleteButton);
+      editButton.disabled = deleteButton.disabled = !d3UiApi?.canMutate();
       wrapper.append(actions, item);
 
       let touchStartX = 0;
@@ -3485,6 +3964,7 @@ if (targetContainer?.classList.contains("visit-detail-edit-container")) renderVi
     }
 
     function renderHistory() {
+      if (!isVisitRecordsReady()) return;
       const list = document.getElementById("visit-history-list"); list.replaceChildren();
       const filter = document.querySelector("#history-type-filter input:checked")?.value || "all";
       const selectedRoles = [...document.querySelectorAll("#history-role-filters input:checked")].map(input => input.value);
@@ -3618,6 +4098,7 @@ function toggleTrackHistory(button) {
     }
 
     function renderTrackHistory(card) {
+      if (!isVisitRecordsReady()) return;
       ensureTrackHistoryFilters(card);
       const list = card.querySelector(".track-history-list");
       if (!list) return;
@@ -3700,6 +4181,7 @@ let currentVisitDetailId = null;
 let currentVisitDetailOrigin = "history";
 
 function renderVisitRecordDetailPage() {
+  if (!isVisitRecordsReady()) return;
   const record = visitRecords.find(item => item.id === currentVisitDetailId);
   if (!record) return closeVisitRecordDetail();
   const mode = getVisitMode(record);
@@ -3738,6 +4220,8 @@ function renderVisitRecordDetailPage() {
 }
 
 function openVisitRecordDetail(recordId, origin) {
+  if (d3UiApi && d3UiApi.getOperationState().operation !== "IDLE") { setCrudOperationMessage("Please wait for the current Visit Record save to finish before opening another record."); return; }
+  if (!requireVisitRecordsReady("View Visit Details")) return;
   currentVisitDetailId = recordId;
   currentVisitDetailOrigin = origin;
   document.getElementById("visit-record-detail-page").classList.add("is-open");
@@ -3746,6 +4230,8 @@ function openVisitRecordDetail(recordId, origin) {
 }
 
 function closeVisitRecordDetail() {
+  if (d3UiApi && d3UiApi.getOperationState().operation !== "IDLE") { setCrudOperationMessage("Please wait for the current Visit Record save to finish before leaving this record."); return; }
+  if (!isVisitRecordsReady()) return;
   if (document.querySelector(".visit-detail-edit-container")) { renderVisitRecordDetailPage(); return; }
   const record = visitRecords.find(item => item.id === currentVisitDetailId);
   document.getElementById("visit-record-detail-page").classList.remove("is-open");
@@ -3765,6 +4251,7 @@ function toggleVisitRecordMenu() {
 }
 
 function editVisitRecordFromDetail() {
+  if (!requireVisitRecordsReady("Edit Visit")) return;
   const record = visitRecords.find(item => item.id === currentVisitDetailId);
   if (!record) return;
   const content = document.getElementById("visit-record-detail-content"); content.replaceChildren();
@@ -3775,13 +4262,9 @@ function editVisitRecordFromDetail() {
 }
 
 function deleteVisitRecordFromDetail() {
-  const recordId = currentVisitDetailId;
-  if (!recordId || !confirm("Delete this visit record? This cannot be undone.")) return;
-  if (deleteVisitRecord(recordId)) {
-    document.getElementById("visit-record-detail-page").classList.remove("is-open");
-    currentVisitDetailId = null;
-    updateAllViews();
-  }
+  if (!requireVisitRecordsReady("Delete Visit")) return;
+  const record = d3UiApi?.getById(currentVisitDetailId); if (!record) return;
+  void deleteVisitRecordThroughService(record, { closeDetail: true });
 }
 
 function toggleTrackCard(trigger) {
@@ -4096,6 +4579,7 @@ function sortTrackCards() {
 }
 
 function showPage(page) {
+      if (d3UiApi && d3UiApi.getOperationState().operation !== "IDLE") { setCrudOperationMessage("Please wait for the current Visit Record save to finish before navigating."); return; }
   const directoryPanel = document.querySelector(".directory-page");
   if (page === "directory" && directoryPanel?.classList.contains("track-detail-open")) {
     const isDirectoryActive = directoryPanel.classList.contains("active-page");
@@ -4670,6 +5154,7 @@ closeMapTrackPopup();
 }
 
 function setDirectoryView(view) {
+  if (view !== "list" && !isVisitRecordsReady()) view = "list";
   directoryView = view === "list" ? "list" : "map";
   const isMap = directoryView === "map";
   const directoryPanel = document.querySelector(".directory-page");
@@ -4759,6 +5244,7 @@ function handleDirectoryViewportResize() {
 }
 
 function initialiseDirectoryMap() {
+  if (!isVisitRecordsReady()) return;
   if (directoryMap || !window.L) return;
 
   directoryMap = L.map("track-map-view", {
@@ -4972,6 +5458,7 @@ updateTrackLabels();
 }
 
 function refreshDirectoryMap({ fitBounds = false } = {}) {
+  if (!isVisitRecordsReady()) return;
   if (!directoryMap) return;
 
   directoryMapMarkers.forEach(marker => directoryMap.removeLayer(marker));
@@ -5083,6 +5570,7 @@ function openUserLocationDialog() {
 }
 
 function openTrackActionDialog(trackId, source = "map") {
+  if (!requireVisitRecordsReady("Track Directory visit actions")) return;
 
   const original = document.querySelector(
     `#track-list-view > .track-card[data-track-id="${trackId}"]`
@@ -5248,6 +5736,7 @@ document.addEventListener("touchend", event => {
 }, { passive: true });
 
     function updateAllViews() {
+      if (!isVisitRecordsReady()) return;
       document.querySelectorAll("#track-list-view > .track-card, #map-track-popup-content > .track-card, #track-detail-content > .track-card").forEach(card => {
         updateTrackCard(card);
         if (card.querySelector(".track-details")?.style.display === "block") {
@@ -5257,6 +5746,32 @@ document.addEventListener("touchend", event => {
       updateCount();
       renderHistory();
       filterTracks();
+    }
+
+    function applyExternalVisitSnapshot(result) {
+      const status = d3UiApi?.getOperationState?.();
+      if (!result?.applied) {
+        if (status) handleManagedServiceStatus(status);
+        return;
+      }
+      const visitState = storageInitialisationController.getState();
+      const readiness = applicationReadinessBarrier.updateVisitState(visitState);
+      recordsUiReady = readiness.ready === true && visitState.status === "READY";
+      renderVisitRecordsState(visitState);
+      try {
+        if (recordsUiReady) updateAllViews();
+        markOpenEditDraftAfterExternalRefresh();
+        if (document.getElementById("visit-record-detail-page")?.classList.contains("is-open") && !document.querySelector(".visit-detail-edit-container")) renderVisitRecordDetailPage();
+        setVisitRecordActionsEnabled(true);
+      } catch (error) {
+        recoveryCommittedButUiFailed = true;
+        recordsUiReady = false;
+        d3UiApi.markUiRenderingFailure(error);
+        document.body.dataset.visitUiState = "ERROR";
+        setVisitRecordActionsEnabled(false);
+        setVisitStatusMessage("Saved Visit Records changed in another tab, but this page could not finish refreshing. The storage snapshot is retained; check saved Visit Records before continuing.");
+        console.error("External Visit Records committed snapshot could not be rendered.", error);
+      }
     }
 
     
@@ -5407,6 +5922,7 @@ async function loadTrackCards() {
     trackData = validateTrackData(data);
     loadTrackCardData(trackData);
     document.getElementById("track-list-view").innerHTML = trackData.map(renderTrackCard).join("\n");
+    setVisitRecordActionsEnabled(isVisitRecordsReady());
     console.log(`Track cards loaded successfully (${trackData.length}).`);
     return true;
   } catch (error) {
@@ -5419,38 +5935,107 @@ async function loadTrackCards() {
     retry.type = "button";
     retry.textContent = "Retry loading tracks";
     retry.addEventListener("click", async () => {
-      if (await loadTrackCards()) {
-        sortTrackCards();
-        updateAllViews();
-        setDirectoryView("map");
-      }
+      retry.disabled = true;
+      const readiness = await applicationReadinessBarrier.retryTracks();
+      applyApplicationReadiness(readiness);
     });
     container.append(message, retry);
     return false;
   }
 }
 
-async function initApp() {
-  window.addEventListener("resize", handleDirectoryViewportResize, { passive: true });
-  window.visualViewport?.addEventListener("resize", handleDirectoryViewportResize, { passive: true });
-  document.getElementById("track-search").addEventListener("input", filterTracks);
-  document.getElementById("history-type-filter").addEventListener("change", () => { renderHistoryRoleFilters(); renderHistory(); });
-  document.getElementById("backup-file").addEventListener("change", importBackup);
-
-  showPage("records");
-  renderHistoryRoleFilters();
-  updateCount();
-  renderHistory();
-  filterTracks();
-  if (await loadTrackCards()) {
-    loadTrackCardData();
+function applyApplicationReadiness(readiness) {
+  const tracksLoaded = readiness.tracks.status === "READY";
+  const visitState = readiness.visit.value || getVisitRecordsState();
+  recordsUiReady = readiness.ready === true && visitState.status === "READY";
+  renderVisitRecordsState(visitState);
+  if (tracksLoaded) {
     sortTrackCards();
-    updateAllViews();
-    setDirectoryView("map");
+    if (recordsUiReady) {
+      setVisitRecordActionsEnabled(true);
+      renderHistoryRoleFilters();
+      updateCount();
+      renderHistory();
+      updateAllViews();
+      setDirectoryView("map");
+    } else {
+      setDirectoryView("list");
+      setVisitRecordActionsEnabled(true);
+    }
+  } else {
+    setVisitRecordActionsEnabled(true);
   }
 }
 
-initApp();
-  </script>
+async function initializeAppOnce(runtimeModule, domainModule, readinessModule, databaseConfigModule) {
+  const [uiModule, editModule, commitModule, backupModule, operationContract, syncLifecycleModule, d5StateModule, editConflictModule, pageOperationModule] = await Promise.all([import("./phase2b3/integration/d3-ui-api.mjs"), import("./phase2b3/integration/d3-edit-record.mjs"), import("./phase2b3/integration/d3-commit-lifecycle.mjs"), import("./phase2b3/integration/d4-backup-format.mjs"), import("./phase2b3/integration/d4-operation-contract.mjs"), import("./phase2b3/integration/d5-sync-lifecycle.mjs"), import("./phase2b3/integration/d5-operation-state.mjs"), import("./phase2b3/integration/d5-edit-conflict.mjs"), import("./phase2b3/integration/d5-page-operation.mjs")]);
+  VISIT_ROLES = domainModule.VISIT_ROLES; validateVisitRecords = domainModule.validateVisitRecords; EVENT_CONFIG = domainModule.EVENT_CONFIG;
+  getVisitMode = domainModule.getVisitMode; getVisitRoles = domainModule.getVisitRoles; migrateVisitRecords = domainModule.migrateVisitRecords;
+  resolveEventConfiguration = domainModule.resolveEventConfiguration; exceedsScoringTableLimit = domainModule.exceedsScoringTableLimit;
+  d3EditTools = editModule; d3CommitTools = commitModule; d4BackupFormat = backupModule; d4OperationContract = operationContract;
+  d5OperationState = d5StateModule; d5EditConflictTools = editConflictModule; d5PageOperationTools = pageOperationModule;
+  window.addEventListener("resize", handleDirectoryViewportResize, { passive: true }); window.visualViewport?.addEventListener("resize", handleDirectoryViewportResize, { passive: true });
+  document.getElementById("track-search").addEventListener("input", filterTracks);
+  document.getElementById("history-type-filter").addEventListener("change", () => { renderHistoryRoleFilters(); renderHistory(); });
+  document.getElementById("backup-file").addEventListener("change", importBackup); showPage("records");
+  const runtimeDatabaseConfig = databaseConfigModule.PRODUCTION_DATABASE_CONFIG;
+  const runtime = runtimeModule.createApplicationStorageRuntime({ storage: window.localStorage, indexedDB: window.indexedDB,
+    databaseConfig: runtimeDatabaseConfig, validateRecords: domainModule.validateVisitRecords,
+    migrateRecords: domainModule.migrateVisitRecordsDetached,
+    enabledMutationOperations: ["add", "update", "deleteById", "applyChanges", "replaceAll", "restoreFromError", "maintainLegacy"] });
+  d2Runtime = runtime; d3UiApi = uiModule.createD3UiApi(runtime); d3UiApi.subscribe(handleManagedServiceStatus);
+  visitRecordCache = runtime.cache; storageInitialisationController = runtime.controller;
+  applicationReadinessBarrier = readinessModule.createD2ReadinessBarrier({ loadTracks: loadTrackCards, initializeVisit: initializeVisitData });
+  const startSync = () => {
+    if (d5SyncLifecycle) return;
+    d5SyncLifecycle = syncLifecycleModule.createD5SyncLifecycle({ service: runtime.service, uiApi: d3UiApi, onRefresh: applyExternalVisitSnapshot,
+      onError: error => { handleManagedServiceStatus(d3UiApi.getOperationState()); console.error("Cross-tab Visit Records refresh failed; no stale Cache was published.", error); }
+    }); d5SyncLifecycle.start();
+    window.addEventListener("pagehide", () => { d5SyncLifecycle?.stop(); });
+    window.addEventListener("pageshow", event => { if (event.persisted && d5SyncLifecycle) d5SyncLifecycle.resume().catch(error => console.error("The restored page could not verify its saved Visit Records snapshot.", error)); });
+  };
+  document.getElementById("choose-local-storage-button").addEventListener("click", async event => {
+    const button = event.currentTarget; button.disabled = true; const errorPanel = document.getElementById("storage-source-choice-error"); errorPanel.textContent = "";
+    try { await runtime.chooseLocalStorage(); const visit = runtime.controller.getState(); const ready = applicationReadinessBarrier.updateVisitState(visit);
+      renderVisitRecordsState(visit); applyApplicationReadiness(ready); refreshMigrationControls(); startSync();
+    } catch (error) { errorPanel.textContent = `Storage was not selected. No existing visitRecords value was replaced. ${error?.message || "Please check storage before continuing."}`; renderStorageSourceChoice({ source: runtime.getSourceState() }); }
+    finally { button.disabled = !runtime.coordinator.getStatus().webLocksAvailable || runtime.getSourceState().kind === "LOCAL_PRIMARY"; }
+  });
+  document.getElementById("migration-backup-saved").addEventListener("change", refreshMigrationControls);
+  document.getElementById("start-storage-migration-button").addEventListener("click", beginStorageMigration);
+  renderVisitRecordsState({ status: "LOADING" });
+  const readiness = await applicationReadinessBarrier.initialize(); const visit = readiness.visit.value;
+  if (["NEW_INSTALL", "SOURCE_CHOICE_REQUIRED"].includes(visit?.status)) renderVisitRecordsState(visit);
+  else { applyApplicationReadiness(readiness); refreshMigrationControls(); if (visit?.status === "READY") startSync(); }
+  return readiness;
+}
+function handleApplicationInitializationFailure(error) {
+  storageInitialisationFailure = error;
+  recordsUiReady = false;
+  document.body.dataset.visitState = "ERROR";
+  renderVisitRecordsState({ status: "ERROR", error, recordCount: null });
+  setVisitRecordActionsEnabled(false);
+  console.error("My Track Passport initialization failed:", error);
+}
+
+function initApp() {
+  if (appInitializationPromise) return appInitializationPromise;
+  appInitializationPromise = Promise.all([import("./phase2b3/integration/storage-runtime.mjs"), import("./phase2b3/integration/formal-visit-domain.mjs"), import("./phase2b3/integration/d2-runtime.mjs"), import("./phase2b3/integration/database-configuration.mjs")])
+    .then(([runtimeModule, domainModule, readinessModule, databaseConfigModule]) => {
+      const initializer = readinessModule.createD2ApplicationInitializer(() => initializeAppOnce(runtimeModule, domainModule, readinessModule, databaseConfigModule), handleApplicationInitializationFailure);
+      return initializer.initialize();
+    }, error => { handleApplicationInitializationFailure(error); throw error; });
+  return appInitializationPromise;
+}
+initApp().catch(error => console.error("Initialization failure was rendered in the protected UI state.", error));  </script>
 </body>
 </html>
+
+
+
+
+
+
+
+
+
