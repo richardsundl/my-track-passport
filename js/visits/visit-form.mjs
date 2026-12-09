@@ -2,7 +2,7 @@ import { mountCompetitionEvents, restoreCompetitionEvents, collectCompetitionEve
 import { getExternalEditConflict } from "./edit-conflict.mjs";
 import { captureEditBase, createEventIdentityMap, mergeEditedRecord } from "./edit-record.mjs";
 import { createD3CommitLifecycle } from "./form-commit.mjs";
-import { VISIT_ROLES, getVisitMode, getVisitRoles } from "./visit-domain.mjs";
+import { VISIT_ROLES, calculateTrainingDuration, calculateTrainingFinish, getVisitMode, getVisitRoles, parseTrainingClock, readTrainingDurationSeconds, validateTrainingWrite } from "./visit-domain.mjs";
 import { todayString } from "../shared/formatters.mjs";
 
 function addField(parent, labelText, type, className, options = {}) {
@@ -23,6 +23,205 @@ function addField(parent, labelText, type, className, options = {}) {
   }
   label.appendChild(input); parent.appendChild(label); return input;
 }
+
+const trainingUnits = [
+  ["Hours", "training-hours", 99, 3600],
+  ["Minutes", "training-minutes", 59, 60],
+  ["Seconds", "training-seconds", 59, 1]
+];
+
+function mountTrainingTime(fields, makeId) {
+  const start = addField(fields, "Start time", "time", "training-start-time", { step: "1" });
+  start.closest("label").classList.add("training-start-field");
+  const radioName = `training-time-mode-${makeId()}`;
+  function addMode(value, caption) {
+    const group = document.createElement("div");
+    group.className = `training-${value}-field`;
+    const title = document.createElement("label");
+    title.className = "training-time-choice";
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = radioName;
+    radio.value = value;
+    const text = document.createElement("span");
+    text.textContent = caption;
+    title.append(radio, text);
+    group.append(title);
+    fields.append(group);
+    return { group, radio };
+  }
+
+  const durationMode = addMode("duration", "Training duration");
+  const picker = document.createElement("div");
+  picker.className = "duration-picker";
+  durationMode.group.append(picker);
+  const units = trainingUnits.map(([caption, className, max]) => {
+    const label = document.createElement("label");
+    const text = document.createElement("span");
+    text.textContent = caption;
+    const options = document.createElement("datalist");
+    options.id = `duration-options-${makeId()}`;
+    for (let value = 0; value <= max; value += 1) {
+      const option = document.createElement("option");
+      option.value = String(value);
+      options.append(option);
+    }
+    const input = document.createElement("input");
+    input.type = "text";
+    input.inputMode = "numeric";
+    input.autocomplete = "off";
+    input.setAttribute("list", options.id);
+    input.className = className;
+    input.placeholder = "0";
+    label.append(text, input, options);
+    picker.append(label);
+    return input;
+  });
+
+  const finishMode = addMode("finish", "Finish time");
+  const finish = document.createElement("input");
+  finish.type = "time";
+  finish.step = "1";
+  finish.className = "training-finish-time";
+  finish.setAttribute("aria-label", "Finish time");
+  const hint = document.createElement("div");
+  hint.className = "training-time-hint";
+  hint.id = `training-time-hint-${makeId()}`;
+  hint.setAttribute("aria-live", "polite");
+  finish.setAttribute("aria-describedby", hint.id);
+  finishMode.radio.setAttribute("aria-describedby", hint.id);
+  finishMode.group.append(finish, hint);
+
+  let useFinish = false;
+  const emptyDuration = () => units.map(() => "");
+  let durationDraft = emptyDuration();
+  let finishDraft = "";
+  let invalidStoredDuration = false;
+  const durationInput = () => units.map(input => input.value);
+  function readDuration(values) {
+    let seconds = 0;
+    for (const [index, [caption, , max, multiplier]] of trainingUnits.entries()) {
+      const value = values[index].trim();
+      if (value !== "" && (!/^\d+$/.test(value) || Number(value) > max)) {
+        throw new Error(`Training duration ${caption.toLowerCase()} must be a whole number from 0 to ${max}.`);
+      }
+      seconds += Number(value) * multiplier;
+    }
+    return seconds;
+  }
+
+  function setDuration(seconds) {
+    const values = seconds === null ? emptyDuration() : [
+      Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60
+    ];
+    units.forEach((input, index) => { input.value = values[index]; });
+  }
+
+  function showCalculation() {
+    durationMode.radio.checked = !useFinish;
+    finishMode.radio.checked = useFinish;
+    finish.readOnly = !useFinish;
+    units.forEach(input => { input.readOnly = useFinish; });
+    let end = null;
+    let longDuration = false;
+    if (useFinish) {
+      const duration = calculateTrainingDuration(start.value, finish.value);
+      setDuration(duration);
+      end = calculateTrainingFinish(start.value, duration);
+    } else {
+      if (!invalidStoredDuration && !start.validity.badInput) {
+        try {
+          const duration = readDuration(durationInput());
+          end = calculateTrainingFinish(start.value, duration);
+          // Even without a start, a full-day duration cannot transfer to finish mode.
+          longDuration = (end ?? calculateTrainingFinish("00:00:00", duration))?.canUseFinishTime === false;
+        } catch { /* An invalid duration has no derived finish. */ }
+      }
+      finish.value = end?.finishTime ?? "";
+    }
+    finishMode.radio.disabled = longDuration;
+    const messages = [];
+    if (end?.crossesDay) messages.push(`(+${end.dayOffset})`);
+    if (longDuration) messages.push("Finish time mode is unavailable for durations of 24 hours or more.");
+    if (invalidStoredDuration) messages.push("Correct or clear the saved training duration.");
+    const message = messages.join(" ");
+    if (hint.textContent !== message) hint.textContent = message;
+  }
+
+  function switchMode(next) {
+    if (next === useFinish || (next && finishMode.radio.disabled)) return;
+    if (next) {
+      durationDraft = durationInput();
+      if (finish.value) finishDraft = finish.value;
+      finish.value = finishDraft;
+    } else {
+      finishDraft = finish.value;
+      if (calculateTrainingDuration(start.value, finish.value) !== null) durationDraft = durationInput();
+      units.forEach((input, index) => { input.value = durationDraft[index]; });
+    }
+    useFinish = next;
+    showCalculation();
+  }
+
+  durationMode.radio.addEventListener("change", () => switchMode(false));
+  finishMode.radio.addEventListener("change", () => switchMode(true));
+  for (const control of [start, finish, ...units]) {
+    const update = () => {
+      if (!useFinish && units.includes(control)) {
+        invalidStoredDuration = false;
+        finishDraft = "";
+      }
+      if (useFinish && control === finish) {
+        invalidStoredDuration = false;
+        durationDraft = emptyDuration();
+      }
+      showCalculation();
+    };
+    control.addEventListener("input", update);
+    control.addEventListener("change", update);
+  }
+  showCalculation();
+
+  return {
+    restore(record) {
+      const raw = record.startTime ?? "";
+      start.value = parseTrainingClock(raw) !== null && raw.length === 5 ? `${raw}:00` : raw;
+      const duration = readTrainingDurationSeconds(record);
+      invalidStoredDuration = duration === null && (record.durationSeconds != null || record.durationMinutes != null);
+      setDuration(invalidStoredDuration ? (record.durationSeconds ?? record.durationMinutes * 60) : duration);
+      showCalculation();
+    },
+    collect() {
+      if (start.validity.badInput || (useFinish && finish.validity.badInput)) {
+        throw new Error("Enter a valid time, including hours, minutes and seconds.");
+      }
+      if (invalidStoredDuration) throw new Error("Correct or clear the saved training duration.");
+      const raw = start.value;
+      const startTime = raw ? (raw.length === 5 ? `${raw}:00` : raw) : null;
+      let durationSeconds;
+      if (useFinish) {
+        if (!startTime && !finish.value) {
+          if (durationDraft.some(value => value.trim() && !/^0+$/.test(value.trim()))) {
+            throw new Error("Switch to Training duration to complete or clear the entered duration.");
+          }
+          return { startTime: null, durationSeconds: null };
+        }
+        if (!startTime || !finish.value) throw new Error("Provide both a training start time and finish time, or clear both.");
+        durationSeconds = calculateTrainingDuration(startTime, finish.value);
+        if (durationSeconds === null) throw new Error("Finish time must differ from start time.");
+      } else {
+        const duration = readDuration(durationInput());
+        if (!startTime && duration === 0 && finishDraft) {
+          throw new Error("Switch to Finish time to complete or clear the entered finish time.");
+        }
+        durationSeconds = !startTime && duration === 0 ? null : duration;
+      }
+      validateTrainingWrite({ visitMode: "training", startTime, durationSeconds });
+      return { startTime, durationSeconds };
+    }
+  };
+}
+
 
 export function createVisitForm({
   recordApi, makeId, requireVisitRecordsReady, setPageMutationBusy,
@@ -225,6 +424,7 @@ export function createVisitForm({
   form.appendChild(actions);
   form.appendChild(operationStatus);
 
+    let trainingTime;
     let addCompetitionEventRow;
    function renderModeFields() {
     // Preserve the currently selected date before rebuilding the fields
@@ -251,33 +451,9 @@ export function createVisitForm({
           const distance = addField(fields, "Training distance (km)", "number", "training-distance", {required:true,min:"0.001",step:"any",placeholder:"e.g. 4.25"});
           distance.closest("label")?.classList.add("training-distance-field");
         }
-        const startTime = addField(
-          fields,
-           "Start time",
-           "time",
-           "training-start-time",
-           {required:false}
-          );
-        startTime.closest("label")?.classList.add("training-start-field");
-
-        const durationLabel = document.createElement("label");
-        durationLabel.className = "training-duration-field";
-        durationLabel.textContent = "Training duration";
-        const durationPicker = document.createElement("div");
-        durationPicker.className = "duration-picker";
-        [["Hours", "training-hours", 99], ["Minutes", "training-minutes", 59], ["Seconds", "training-seconds", 59]].forEach(([caption, className, max]) => {
-          const unitLabel = document.createElement("label");
-          const unitCaption = document.createElement("span"); unitCaption.textContent = caption;
-          const listId = `duration-options-${makeId()}`;
-          const options = document.createElement("datalist"); options.id = listId;
-          for (let value = 0; value <= max; value += 1) {
-            const option = document.createElement("option"); option.value = String(value); options.appendChild(option);
-          }
-          const input = document.createElement("input"); input.type = "text"; input.inputMode = "numeric"; input.autocomplete = "off"; input.setAttribute("list", listId); input.className = className; input.placeholder = "0";
-          unitLabel.append(unitCaption, input, options); durationPicker.appendChild(unitLabel);
-        });
-        durationLabel.appendChild(durationPicker); fields.appendChild(durationLabel);
+        trainingTime = mountTrainingTime(fields, makeId);
       } else {
+        trainingTime = null;
         addField(fields, "Competition / meeting name", "text", "event-name", {required:true,placeholder:"e.g. South of England League"});
         const athleteFieldStart = fields.children.length;
 
@@ -358,41 +534,38 @@ export function createVisitForm({
       if (getVisitMode(recordToEdit) === "training") {
         const distanceInput = fields.querySelector(".training-distance");
         if (distanceInput) distanceInput.value = (Number(recordToEdit.distanceMetres || 0) / 1000).toString();
-      } 
-      const startTimeInput = fields.querySelector(".training-start-time");
-  if (startTimeInput) {
-    startTimeInput.value = recordToEdit.startTime || "";
-  }
-
-  const legacyMinutes = recordToEdit.durationMinutes == null ? null : Number(recordToEdit.durationMinutes);
-  const totalDurationSeconds = recordToEdit.durationSeconds != null ? Number(recordToEdit.durationSeconds) : (legacyMinutes == null ? null : legacyMinutes * 60);
-  if (totalDurationSeconds != null) {
-    fields.querySelector(".training-hours").value = Math.floor(totalDurationSeconds / 3600);
-    fields.querySelector(".training-minutes").value = Math.floor(totalDurationSeconds % 3600 / 60);
-    fields.querySelector(".training-seconds").value = totalDurationSeconds % 60;
-  }
-      else if (getVisitMode(recordToEdit) === "competition") {
-        const nameInput = fields.querySelector(".event-name");
-        if (nameInput) nameInput.value = recordToEdit.eventName || "";
-        
-        
-        const warmup = fields.querySelector(".warmup-on-track");
-        const warmupDistance = fields.querySelector(".warmup-distance");
-        if (warmup) {
-          warmup.value = recordToEdit.warmupOnTrack ? "yes" : "no";
-          warmup.dispatchEvent(new Event("change"));
+        trainingTime.restore(recordToEdit);
+      } else {
+        const legacyMinutes = recordToEdit.durationMinutes == null ? null : Number(recordToEdit.durationMinutes);
+        const totalDurationSeconds = recordToEdit.durationSeconds != null ? Number(recordToEdit.durationSeconds) : (legacyMinutes == null ? null : legacyMinutes * 60);
+        if (totalDurationSeconds != null) {
+          fields.querySelector(".training-hours").value = Math.floor(totalDurationSeconds / 3600);
+          fields.querySelector(".training-minutes").value = Math.floor(totalDurationSeconds % 3600 / 60);
+          fields.querySelector(".training-seconds").value = totalDurationSeconds % 60;
         }
-        if (warmupDistance && recordToEdit.warmupOnTrack) warmupDistance.value = (Number(recordToEdit.warmupDistanceMetres || 0) / 1000).toString();
-        if (recordToEdit.warmupOnTrack) {
-          const warmupSeconds = recordToEdit.warmupDurationSeconds != null
-            ? Number(recordToEdit.warmupDurationSeconds)
-            : Number(recordToEdit.warmupDurationMinutes || 0) * 60;
-          fields.querySelector(".warmup-hours").value = Math.floor(warmupSeconds / 3600);
-          fields.querySelector(".warmup-minutes").value = Math.floor(warmupSeconds % 3600 / 60);
-          fields.querySelector(".warmup-seconds").value = warmupSeconds % 60;
-        }
+        else if (getVisitMode(recordToEdit) === "competition") {
+          const nameInput = fields.querySelector(".event-name");
+          if (nameInput) nameInput.value = recordToEdit.eventName || "";
 
-        restoreCompetitionEvents(fields, recordToEdit.events, addCompetitionEventRow, eventIdentity);
+
+          const warmup = fields.querySelector(".warmup-on-track");
+          const warmupDistance = fields.querySelector(".warmup-distance");
+          if (warmup) {
+            warmup.value = recordToEdit.warmupOnTrack ? "yes" : "no";
+            warmup.dispatchEvent(new Event("change"));
+          }
+          if (warmupDistance && recordToEdit.warmupOnTrack) warmupDistance.value = (Number(recordToEdit.warmupDistanceMetres || 0) / 1000).toString();
+          if (recordToEdit.warmupOnTrack) {
+            const warmupSeconds = recordToEdit.warmupDurationSeconds != null
+              ? Number(recordToEdit.warmupDurationSeconds)
+              : Number(recordToEdit.warmupDurationMinutes || 0) * 60;
+            fields.querySelector(".warmup-hours").value = Math.floor(warmupSeconds / 3600);
+            fields.querySelector(".warmup-minutes").value = Math.floor(warmupSeconds % 3600 / 60);
+            fields.querySelector(".warmup-seconds").value = warmupSeconds % 60;
+          }
+
+          restoreCompetitionEvents(fields, recordToEdit.events, addCompetitionEventRow, eventIdentity);
+        }
       }
     }
     const athleteFieldsAfterLoad = fields.querySelector(".athlete-fields");
@@ -407,44 +580,26 @@ export function createVisitForm({
       
       if (!selectedRoles.size) { alert("Select at least one role before saving."); return; }
       if (mode.value === "training") {
-    const distanceInput = fields.querySelector(".training-distance");
-    const km = distanceInput ? Number(distanceInput.value) : 0;
-    const startTime = fields.querySelector(".training-start-time").value;
-    const hoursText = fields.querySelector(".training-hours").value.trim();
-    const minutesText = fields.querySelector(".training-minutes").value.trim();
-    const secondsText = fields.querySelector(".training-seconds").value.trim();
-
-    if (selectedRoles.has("participant") && (!Number.isFinite(km) || km <= 0)) {
-  alert("Please enter a distance greater than 0 km.");
-  return;
-    }
-
-    const durationProvided = Boolean(hoursText || minutesText || secondsText);
-    const durationParts = [hoursText, minutesText, secondsText];
-    const durationLimits = [99, 59, 59];
-    const invalidDurationIndex = durationParts.findIndex((value, index) => value !== "" && (!/^\d+$/.test(value) || Number(value) > durationLimits[index]));
-    if (invalidDurationIndex !== -1) {
-  const unit = ["hours (0–99)", "minutes (0–59)", "seconds (0–59)"][invalidDurationIndex];
-  alert(`Training duration ${unit} must be a whole number within the allowed range.`);
-  return;
-    }
-    const durationSeconds = durationProvided ? Number(hoursText || 0) * 3600 + Number(minutesText || 0) * 60 + Number(secondsText || 0) : null;
-    if (durationSeconds !== null && durationSeconds < 60) {
-  alert("Training duration must be at least 1 minute.");
-  return;
-    }
-
-    record = createVisitRecord(card.dataset.trackId, "training", {
-  ...(recordToEdit ? { id: recordToEdit.id } : {}),
-  date,
-  ...(selectedRoles.has("participant") ? { distanceMetres: Math.round(km * 1000) } : {}),
-  startTime: startTime || null,
-  durationSeconds
-    });
-  }
-      
-      
-      else {
+        const distanceInput = fields.querySelector(".training-distance");
+        const km = distanceInput ? Number(distanceInput.value) : 0;
+        if (selectedRoles.has("participant") && (!Number.isFinite(km) || km <= 0)) {
+          alert("Please enter a distance greater than 0 km.");
+          return;
+        }
+        let timeFields;
+        try {
+          timeFields = trainingTime.collect();
+        } catch (error) {
+          alert(error.message);
+          return;
+        }
+        record = createVisitRecord(card.dataset.trackId, "training", {
+          ...(recordToEdit ? { id: recordToEdit.id } : {}),
+          date,
+          ...(selectedRoles.has("participant") ? { distanceMetres: Math.round(km * 1000) } : {}),
+          ...timeFields
+        });
+      } else {
         const eventName = fields.querySelector(".event-name").value.trim();
         if (!eventName) { alert("Please enter the competition name."); return; }
         if (!selectedRoles.has("athlete")) {

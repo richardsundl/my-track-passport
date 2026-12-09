@@ -27,12 +27,16 @@ function canonical(value) {
 }
 const fingerprint = value => JSON.stringify(canonical(value));
 
-function validate(records, validator, operation) {
+function validate(records, validator, operation, useBusinessError = false) {
   let before, result;
   try { before = cloneSupportedValue(records, { allowBlob: true }); result = validator(records); }
-  catch (cause) { throw new VisitServiceError("VALIDATION_FAILED", `${operation} was rejected before persistence.`, { cause }); }
+  catch (cause) {
+    const code = useBusinessError && cause?.code ? cause.code : "VALIDATION_FAILED";
+    const message = useBusinessError && cause?.message ? cause.message : `${operation} was rejected before persistence.`;
+    throw new VisitServiceError(code, message, { cause });
+  }
   if (result && typeof result.then === "function") { Promise.resolve(result).catch(() => {}); throw new VisitServiceError("VALIDATOR_ASYNC_UNSUPPORTED", "The domain validator must be synchronous."); }
-  if (result === false) throw new VisitServiceError("VALIDATION_FAILED", `${operation} was rejected before persistence.`);
+  if (result === false || (useBusinessError && result !== true)) throw new VisitServiceError("VALIDATION_FAILED", `${operation} was rejected before persistence.`);
   try { if (!areSupportedValuesEqual(records, before, { allowBlob: true })) throw new Error("validator mutated candidate"); }
   catch (cause) { throw new VisitServiceError("VALIDATOR_MUTATED_DATA", "The domain validator must be side-effect free.", { cause }); }
 }
@@ -43,8 +47,9 @@ function changedIds(current, candidate) {
 }
 
 /** A managed service. Every mutation revalidates its selected source within the FIFO/Web Lock critical section. */
-export function createVisitRecordService({ repository, cache, validateRecords, coordinator = createWriteCoordinator(), mutationsEnabled = true, allowedOperations, onSpecialCommit = () => {}, authorizeSpecialOperation = () => false, verifyRecoveryAuthority = null } = {}) {
+export function createVisitRecordService({ repository, cache, validateRecords, validateWriteRecord, coordinator = createWriteCoordinator(), mutationsEnabled = true, allowedOperations, onSpecialCommit = () => {}, authorizeSpecialOperation = () => false, verifyRecoveryAuthority = null } = {}) {
   if (!repository || !cache || typeof validateRecords !== "function") throw new TypeError("repository, cache and validateRecords are required.");
+  if (validateWriteRecord !== undefined && typeof validateWriteRecord !== "function") throw new TypeError("validateWriteRecord must be a function.");
   if (!coordinator || typeof coordinator.submitWrite !== "function") throw new TypeError("A write coordinator is required.");
   if (typeof mutationsEnabled !== "boolean") throw new TypeError("mutationsEnabled must be a boolean.");
   const mutationNames = ["add", "update", "deleteById", "applyChanges", "replaceAll", "restoreFromError", "maintainLegacy"];
@@ -248,6 +253,15 @@ export function createVisitRecordService({ repository, cache, validateRecords, c
         if (!options.requiredState) validate(latest, validateRecords, `${operation} latest read`);
         if (!options.requiredState) cacheControl.setOperationState("WRITING");
         const plan = build(latest, owned, ownedOptions, snapshot);
+        if (validateWriteRecord && plan.writeRecords?.length) {
+          validate(plan.writeRecords, records => {
+            for (const record of records) {
+              const result = validateWriteRecord(record);
+              if (result !== true) return result;
+            }
+            return true;
+          }, operation, true);
+        }
         return await commit(operation, plan, lease, { recoverFromError: Boolean(options.requiredState) });
       } finally { if (!pauseState && cacheState().operation === "WRITING") cacheControl.setOperationState("IDLE"); }
     }}).catch(error => {
@@ -271,7 +285,7 @@ export function createVisitRecordService({ repository, cache, validateRecords, c
       return submit("add", record, (current, owned, _opts, snapshot) => {
         if (!owned || typeof owned.id !== "string" || !owned.id.trim()) throw new VisitServiceError("INVALID_RECORD", "An added Visit Record requires a non-empty id.");
         if (current.some(value => value.id === owned.id)) throw new VisitServiceError("DUPLICATE_ID", `Visit Record ${owned.id} already exists.`);
-        const candidate = [...current, owned]; return { candidate, changedIds: [owned.id], repositoryCall: auth => repository.add(owned, { expectedRaw: snapshot.raw, authorization: auth }) };
+        const candidate = [...current, owned]; return { candidate, changedIds: [owned.id], writeRecords: [owned], repositoryCall: auth => repository.add(owned, { expectedRaw: snapshot.raw, authorization: auth }) };
       }, { operationId });
     },
     update(record, { expectedRevision, operationId } = {}) {
@@ -279,7 +293,7 @@ export function createVisitRecordService({ repository, cache, validateRecords, c
         const old = current.find(value => value.id === owned?.id);
         if (!old) throw new VisitServiceError("RECORD_NOT_FOUND", `Visit Record ${owned?.id ?? "(missing id)"} no longer exists.`);
         if (typeof opts.expectedRevision !== "string" || recordRevision(old) !== opts.expectedRevision) throw new VisitServiceError("STALE_RECORD", `Visit Record ${owned.id} changed since editing began.`);
-        return { candidate: current.map(value => value.id === owned.id ? owned : value), changedIds: [owned.id], repositoryCall: auth => repository.update(owned, { expectedRevisions: { [owned.id]: opts.expectedRevision }, expectedRaw: snapshot.raw, authorization: auth }) };
+        return { candidate: current.map(value => value.id === owned.id ? owned : value), changedIds: [owned.id], writeRecords: [owned], repositoryCall: auth => repository.update(owned, { expectedRevisions: { [owned.id]: opts.expectedRevision }, expectedRaw: snapshot.raw, authorization: auth }) };
       }, { operationId, commandOptions: { expectedRevision } });
     },
     deleteById(id, { expectedRevision, operationId } = {}) {
@@ -301,7 +315,7 @@ export function createVisitRecordService({ repository, cache, validateRecords, c
         for (const id of deletes) { const old = byId.get(id); if (!old) throw new VisitServiceError("RECORD_NOT_FOUND", `Cannot delete missing Visit Record ${id}.`); if (typeof revisions[id] !== "string" || revisions[id] !== recordRevision(old)) throw new VisitServiceError("STALE_RECORD", `Visit Record ${id} changed since batch preparation.`); if (touched.has(id)) throw new VisitServiceError("CONFLICTING_CHANGES", `Repeated target ${id}.`); touched.add(id); }
         const updateMap = new Map(updates.map(item => [item.id, item])); const deleteSet = new Set(deletes);
         const candidate = current.filter(item => !deleteSet.has(item.id)).map(item => updateMap.get(item.id) ?? item).concat(adds);
-        return { candidate, changedIds: [...touched], repositoryCall: auth => repository.applyChanges({ add: adds, update: updates, deleteIds: deletes }, { expectedRevisions: revisions, expectedRaw: snapshot.raw, authorization: auth }) };
+        return { candidate, changedIds: [...touched], writeRecords: [...adds, ...updates], repositoryCall: auth => repository.applyChanges({ add: adds, update: updates, deleteIds: deletes }, { expectedRevisions: revisions, expectedRaw: snapshot.raw, authorization: auth }) };
       }, { operationId, commandOptions: { expectedRevisions } });
     },
     replaceAll(records, { expectedDatasetRevision, operationId } = {}) {

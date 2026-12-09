@@ -1,3 +1,4 @@
+import { hasSameTrainingTime } from "./visit-domain.mjs";
 import { cloneSupportedValue, recordRevision } from "../storage/records/value-snapshot.mjs";
 
 function deepFreeze(value) { if (value && typeof value === "object" && !Object.isFrozen(value)) { Object.freeze(value); for (const key of Reflect.ownKeys(value)) deepFreeze(value[key]); } return value; }
@@ -26,7 +27,16 @@ export function mergeEditedRecord(editBase, formRecord, { previousMode, nextMode
   else if (previousMode === "competition" && !roles.includes("athlete")) for (const key of ["events","warmupOnTrack","warmupDistanceMetres","warmupDurationMinutes","warmupDurationSeconds"]) delete output[key];
   Object.assign(output, cloneSupportedValue(formRecord, { allowBlob: false }));
   if (previousMode === "competition" && nextMode === "competition") delete output.warmupDurationMinutes;
-  if (previousMode === "training" && nextMode === "training") delete output.durationMinutes;
+  if (previousMode === "training" && nextMode === "training") {
+    if (hasSameTrainingTime(base, formRecord)) {
+      for (const key of ["startTime", "durationSeconds", "durationMinutes"]) {
+        if (Object.hasOwn(base, key)) output[key] = base[key];
+        else delete output[key];
+      }
+    } else {
+      delete output.durationMinutes;
+    }
+  }
   delete output.type;
   output.id = editBase.id;
   output.createdAt = editBase.snapshot.createdAt ?? output.createdAt;

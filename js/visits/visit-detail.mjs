@@ -1,5 +1,5 @@
 import { VISIT_ROLES, getVisitMode, getVisitRoles } from "./visit-domain.mjs";
-import { formatCompetitionEvent, formatDistance, formatTrainingRecordDuration, formatVisitDate, formatWarmupRecordDuration } from "../shared/formatters.mjs";
+import { formatCompetitionEvent, formatDistance, formatTrainingRecordDuration, formatTrainingVisitDate, formatVisitDate, formatWarmupRecordDuration } from "../shared/formatters.mjs";
 import { recordCompetitionDistance } from "./statistics.mjs";
 import { createD3CommitLifecycle } from "./form-commit.mjs";
 
@@ -24,7 +24,7 @@ export function createVisitDetail({
     const card = document.createElement("article"); card.className = "visit-record-detail-card";
     const trackHeading = document.createElement("h3"); trackHeading.textContent = getTrackName(record.trackId) || record.trackId; card.appendChild(trackHeading);
     const date = document.createElement("p"); date.className = "history-meta";
-    date.textContent = formatVisitDate(record.date, mode === "training" ? record.startTime : ""); card.appendChild(date);
+    date.textContent = mode === "training" ? formatTrainingVisitDate(record) : formatVisitDate(record.date); card.appendChild(date);
     if (mode === "training") {
       const duration = document.createElement("p"); duration.textContent = `Duration: ${formatTrainingRecordDuration(record)}`; card.appendChild(duration);
       if (getVisitRoles(record).includes("participant") && record.distanceMetres != null) {

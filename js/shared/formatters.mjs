@@ -1,3 +1,5 @@
+import { calculateTrainingFinish, parseTrainingClock, readTrainingDurationSeconds } from "../visits/visit-domain.mjs";
+
 export function todayString() {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
@@ -10,6 +12,22 @@ export function formatVisitDate(date, startTime = "") {
   if (!months[Number(match[2]) - 1]) return date;
   const formatted = Number(match[3]) + " " + months[Number(match[2]) - 1] + " " + match[1];
   return startTime ? formatted + " at " + startTime : formatted;
+}
+
+function formatClockMinutes(seconds) {
+  const hour = Math.floor(seconds / 3600);
+  const minute = Math.floor(seconds / 60) % 60;
+  return [hour, minute].map(unit => String(unit).padStart(2, "0")).join(":");
+}
+
+export function formatTrainingVisitDate(record) {
+  const start = parseTrainingClock(record.startTime);
+  if (start === null) return formatVisitDate(record.date);
+  const end = calculateTrainingFinish(record.startTime, readTrainingDurationSeconds(record));
+  if (!end) return formatVisitDate(record.date, formatClockMinutes(start));
+  const formattedDate = formatVisitDate(record.date);
+  const offset = end.crossesDay ? ` (+${end.dayOffset})` : "";
+  return `${formattedDate} from ${formatClockMinutes(start)} to ${formatClockMinutes(end.finishSecondsOfDay)}${offset}`;
 }
 
 export function formatDistance(metres) {

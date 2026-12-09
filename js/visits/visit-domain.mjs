@@ -5,6 +5,89 @@
     });
     export const getVisitMode = record => record.visitMode || ({ training: "training", competition: "competition", spectating: "competition" }[record.type]);
     export const getVisitRoles = record => Array.isArray(record.roles) ? record.roles : ({ training: ["participant"], competition: ["athlete"], spectating: ["spectator"] }[record.type] || []);
+const SECONDS_PER_DAY = 86400;
+export const MAX_TRAINING_DURATION_SECONDS = 359999;
+const MINUTE_CLOCK_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+const TRAINING_CLOCK_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
+
+export function parseTrainingClock(value) {
+  if (typeof value !== "string" || (value.length !== 5 && value.length !== 8)) return null;
+  const match = TRAINING_CLOCK_PATTERN.exec(value);
+  if (!match) return null;
+  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3] ?? 0);
+}
+
+function isTrainingDuration(seconds) {
+  return Number.isInteger(seconds) && seconds > 0 && seconds <= MAX_TRAINING_DURATION_SECONDS;
+}
+
+export function readTrainingDurationSeconds(record) {
+  const seconds = record.durationSeconds ?? (typeof record.durationMinutes === "number" ? record.durationMinutes * 60 : null);
+  return isTrainingDuration(seconds) ? seconds : null;
+}
+
+function formatTrainingClock(seconds) {
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(unit => String(unit).padStart(2, "0")).join(":");
+}
+
+export function calculateTrainingFinish(startTime, durationSeconds) {
+  const start = parseTrainingClock(startTime);
+  if (start === null || !isTrainingDuration(durationSeconds)) return null;
+  const end = start + durationSeconds;
+  const finishSecondsOfDay = end % SECONDS_PER_DAY;
+  const dayOffset = Math.floor(end / SECONDS_PER_DAY);
+  return {
+    finishTime: formatTrainingClock(finishSecondsOfDay),
+    finishSecondsOfDay,
+    dayOffset,
+    crossesDay: dayOffset > 0,
+    canUseFinishTime: durationSeconds < SECONDS_PER_DAY
+  };
+}
+
+export function calculateTrainingDuration(startTime, finishTime) {
+  const start = parseTrainingClock(startTime);
+  const finish = parseTrainingClock(finishTime);
+  if (start === null || finish === null || start === finish) return null;
+  return (finish - start + SECONDS_PER_DAY) % SECONDS_PER_DAY;
+}
+
+function hasTrainingStart(record) {
+  return record.startTime != null && record.startTime !== "";
+}
+
+function hasTrainingDuration(record) {
+  return record.durationSeconds != null || record.durationMinutes != null;
+}
+
+export function hasSameTrainingTime(left, right) {
+  if (!hasTrainingStart(left) && !hasTrainingDuration(left)) {
+    return !hasTrainingStart(right) && !hasTrainingDuration(right);
+  }
+  const start = parseTrainingClock(left.startTime);
+  const duration = readTrainingDurationSeconds(left);
+  return start !== null && duration !== null && left.date === right.date
+    && start === parseTrainingClock(right.startTime) && duration === readTrainingDurationSeconds(right);
+}
+
+export function validateTrainingWrite(record) {
+  if (getVisitMode(record) !== "training") return true;
+  const hasStart = hasTrainingStart(record);
+  const hasDuration = hasTrainingDuration(record);
+  if (!hasStart && !hasDuration) return true;
+  if (hasStart && parseTrainingClock(record.startTime) === null) {
+    throw Object.assign(new Error("Training start time must be a valid HH:MM or HH:MM:SS time."), { code: "INVALID_TRAINING_START" });
+  }
+  if (hasDuration && readTrainingDurationSeconds(record) === null) {
+    throw Object.assign(new Error("Training duration must be a whole number from 1 to 359999 seconds."), { code: "INVALID_TRAINING_DURATION" });
+  }
+  if (!hasStart || !hasDuration) {
+    throw Object.assign(new Error("Provide both a training start time and duration, or clear both."), { code: "INCOMPLETE_TRAINING_TIME" });
+  }
+  return true;
+}
+
     export function migrateVisitRecords(records) {
       return records.map(record => {
         if (record.visitMode && Array.isArray(record.roles)) return record;
@@ -242,7 +325,12 @@
           const parsedDate = dateParts ? new Date(Number(dateParts[1]), Number(dateParts[2]) - 1, Number(dateParts[3])) : null;
           if (!dateParts || parsedDate.getFullYear() !== Number(dateParts[1]) || parsedDate.getMonth() !== Number(dateParts[2]) - 1 || parsedDate.getDate() !== Number(dateParts[3])) throw new Error(`${label} has an invalid date.`);
         }
-        if (record.startTime != null && record.startTime !== "" && (typeof record.startTime !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(record.startTime))) throw new Error(`${label} has an invalid startTime.`);
+        if (record.startTime != null && record.startTime !== "") {
+          const validStart = mode === "training"
+            ? parseTrainingClock(record.startTime) !== null
+            : typeof record.startTime === "string" && MINUTE_CLOCK_PATTERN.test(record.startTime);
+          if (!validStart) throw new Error(`${label} has an invalid startTime.`);
+        }
         for (const key of ["distanceMetres", "durationMinutes", "durationSeconds", "warmupDistanceMetres", "warmupDurationMinutes", "warmupDurationSeconds"]) {
           if (record[key] != null && (!Number.isFinite(record[key]) || record[key] < 0)) throw new Error(`${label} has an invalid ${key}.`);
         }

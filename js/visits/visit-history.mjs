@@ -1,5 +1,5 @@
 import { VISIT_ROLES, getVisitMode, getVisitRoles } from "./visit-domain.mjs";
-import { formatCompetitionEvent, formatDistance, formatTrainingRecordDuration, formatVisitDate, formatWarmupRecordDuration } from "../shared/formatters.mjs";
+import { formatCompetitionEvent, formatDistance, formatTrainingRecordDuration, formatTrainingVisitDate, formatVisitDate, formatWarmupRecordDuration } from "../shared/formatters.mjs";
 import { recordCompetitionDistance } from "./statistics.mjs";
 
 export function formatTrainingRecordSummary(record) {
@@ -108,7 +108,7 @@ export function createVisitHistory({
       getVisitRoles(record).forEach(role => { const chip = document.createElement("span"); chip.className = "role-chip"; chip.textContent = VISIT_ROLES[visitMode][role] || role; roleChips.appendChild(chip); });
       summaryHeading.appendChild(roleChips); meta.appendChild(summaryHeading);
       const visitDate = document.createElement("div"); visitDate.className = "history-mode-date";
-      visitDate.textContent = formatVisitDate(record.date, visitMode === "training" ? record.startTime : ""); meta.appendChild(visitDate);
+      visitDate.textContent = visitMode === "training" ? formatTrainingVisitDate(record) : formatVisitDate(record.date); meta.appendChild(visitDate);
       const lines = [];
 
       if (visitMode === "training") {
@@ -257,7 +257,7 @@ export function createVisitHistory({
       getVisitRoles(record).forEach(role => { const chip = document.createElement("span"); chip.className = "role-chip"; chip.textContent = VISIT_ROLES[mode][role] || role; roleChips.appendChild(chip); });
       summaryHeading.appendChild(roleChips); meta.appendChild(summaryHeading);
       const visitDate = document.createElement("div"); visitDate.className = "history-mode-date";
-      visitDate.textContent = formatVisitDate(record.date, mode === "training" ? record.startTime : ""); meta.appendChild(visitDate);
+      visitDate.textContent = mode === "training" ? formatTrainingVisitDate(record) : formatVisitDate(record.date); meta.appendChild(visitDate);
       row.appendChild(meta);
       const detail = document.createElement("p");
       const lines = [];

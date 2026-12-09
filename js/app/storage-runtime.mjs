@@ -20,7 +20,7 @@ const denied = (code, message) => Object.assign(new Error(message), { code, comm
 
 /** One application Runtime with a stable Service, Cache and Coordinator. Repository selection is permitted only after fresh source inspection. */
 export function createApplicationStorageRuntime({ storage = globalThis.localStorage, indexedDB = globalThis.indexedDB,
-  databaseConfig = PRODUCTION_DATABASE_CONFIG, validateRecords, migrateRecords, locksProvider = globalThis.navigator?.locks, cryptoObject = globalThis.crypto,
+  databaseConfig = PRODUCTION_DATABASE_CONFIG, validateRecords, validateWriteRecord, migrateRecords, locksProvider = globalThis.navigator?.locks, cryptoObject = globalThis.crypto,
   enabledMutationOperations = ["add", "update", "deleteById", "applyChanges", "replaceAll", "restoreFromError", "maintainLegacy"] } = {}) {
   if (!storage || typeof storage.getItem !== "function" || typeof storage.setItem !== "function") throw new TypeError("Managed LocalStorage is required.");
   const databaseName = assertDatabaseConfiguration(databaseConfig);
@@ -103,7 +103,7 @@ export function createApplicationStorageRuntime({ storage = globalThis.localStor
     const actualProof = createRestoreAuthorityProof({ databaseName, diagnostic, snapshot });
     return sameRestoreAuthorityProof(expectedProof, actualProof);
   }
-  const service = createVisitRecordService({ repository, cache, validateRecords, coordinator,
+  const service = createVisitRecordService({ repository, cache, validateRecords, validateWriteRecord, coordinator,
     mutationsEnabled: true, allowedOperations: enabledMutationOperations,
     verifyRecoveryAuthority,
     authorizeSpecialOperation(operation) {

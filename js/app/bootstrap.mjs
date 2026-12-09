@@ -253,6 +253,7 @@ async function initializeAppOnce(runtimeModule, domainModule, readinessModule, d
   const runtimeDatabaseConfig = databaseConfigModule.PRODUCTION_DATABASE_CONFIG;
   const runtime = runtimeModule.createApplicationStorageRuntime({ storage: window.localStorage, indexedDB: window.indexedDB,
     databaseConfig: runtimeDatabaseConfig, validateRecords: domainModule.validateVisitRecords,
+    validateWriteRecord: domainModule.validateTrainingWrite,
     migrateRecords: domainModule.migrateVisitRecordsDetached,
     enabledMutationOperations: ["add", "update", "deleteById", "applyChanges", "replaceAll", "restoreFromError", "maintainLegacy"] });
   d2Runtime = runtime; d3UiApi = uiModule.createD3UiApi(runtime);

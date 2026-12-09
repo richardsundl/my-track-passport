@@ -475,12 +475,19 @@
     .training-fields-grid > .training-distance-field { grid-column: 2; grid-row: 1; }
     .training-fields-grid > .training-start-field { grid-column: 1; grid-row: 2; }
     .training-fields-grid > .training-duration-field { grid-column: 2; grid-row: 2; }
+    .training-fields-grid > .training-finish-field { grid-column: 2; grid-row: 3; }
+    .training-fields-grid .training-time-choice { display: flex; align-items: center; gap: 6px; }
+    .visit-form .training-time-choice input[type="radio"] { width: auto; flex: 0 0 auto; margin: 0; padding: 0; }
+    .training-fields-grid input[readonly] { background-color: #e9ede9; }
+    .training-time-hint { font-size: 12px; color: #46574c; }
+    .training-time-hint:not(:empty) { margin-top: 4px; }
     @media (max-width: 600px) {
       .training-fields-grid { grid-template-columns: minmax(0, 1fr); }
       .training-fields-grid > .training-date-field,
       .training-fields-grid > .training-distance-field,
       .training-fields-grid > .training-start-field,
-      .training-fields-grid > .training-duration-field { grid-column: 1; grid-row: auto; }
+      .training-fields-grid > .training-duration-field,
+      .training-fields-grid > .training-finish-field { grid-column: 1; grid-row: auto; }
     }
     @media (max-width: 900px) {
       .warmup-details-grid,
