@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>My Track Passport — Storage Maintenance</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#15263a;font:1rem/1.5 system-ui,sans-serif}main{max-width:48rem;margin:auto;padding:clamp(.85rem,4vw,2rem)}section{background:white;padding:1rem;margin:1rem 0;border:1px solid #cbd5df;border-radius:.65rem}h1{line-height:1.15}h2{margin-top:0;font-size:1.16rem}.warning{background:#fff4df;border-left:5px solid #9b5314;padding:1rem}dd{margin:0 0 .6rem}code,dd,li{overflow-wrap:anywhere}button{background:#174969;color:white;border:0;border-radius:.4rem;padding:.7rem .9rem;min-height:44px;font:inherit;font-weight:650;cursor:pointer}button:disabled{background:#e1e7ed;color:#48586a;cursor:default}button.danger:not(:disabled){background:#a32028}label{display:flex;gap:.55rem;align-items:start;padding:.4rem 0}input{width:1.2rem;height:1.2rem;flex:none}button:focus-visible,input:focus-visible{outline:3px solid #146dcc;outline-offset:3px}ul{padding-left:1.3rem}
+</style>
+</head>
+<body><main>
+<h1>My Track Passport — Storage Maintenance</h1>
+<p class="warning"><strong>This temporary maintenance tool can permanently remove My Track Passport records and storage metadata from this browser. Make sure you have a valid Backup before resetting storage.</strong></p>
+<dl><dt>Browser origin</dt><dd id="origin"></dd><dt>Page address</dt><dd id="address"></dd><dt>Storage API availability</dt><dd id="apis"></dd></dl>
+<section><h2>Inspect Storage</h2><button id="inspect">Inspect Storage</button><p id="inspection" role="status">Not inspected.</p><ul id="items"></ul></section>
+<section><h2>Download Diagnostic Report</h2><p>Private diagnostic only. This file can contain Visit Records and other personal details. It is not a My Track Passport Backup and cannot be used as an app import file.</p><button id="download" disabled>Download Diagnostic Report</button></section>
+<section><h2>Reset My Track Passport Storage</h2><p>Exact reset targets at this origin</p><ul><li>LocalStorage <code>visitRecords</code></li><li>LocalStorage <code>visitRecords_v13_backup</code></li><li>LocalStorage <code>mtp.storage-migration.v1</code></li><li>IndexedDB <code>MyTrackPassportDB</code></li></ul>
+<fieldset id="ack" disabled><legend>Required acknowledgements</legend>
+<label><input type="checkbox">A valid My Track Passport Backup is available.</label>
+<label><input type="checkbox">I have saved any diagnostic copy I want to keep.</label>
+<label><input type="checkbox">I understand that the listed browser storage will be permanently deleted.</label>
+<label><input type="checkbox">I have closed every other My Track Passport tab and installed web-app instance at this origin.</label>
+</fieldset>
+<p><button id="reset" class="danger" disabled>Reset My Track Passport Storage</button></p>
+<p id="reset-status" role="status">No reset requested.</p><ul id="outcomes"></ul>
+<p id="verification" role="status">Not verified.</p></section>
+</main>
+<script>
+"use strict";
+const keys=["visitRecords","visitRecords_v13_backup","mtp.storage-migration.v1"];
+const database="MyTrackPassportDB";
+const lockName="my-track-passport:visit-records:write";
+const el=id=>document.getElementById(id);
+const checks=[...el("ack").querySelectorAll("input")];
+const err=e=>String(e?.message||e);
+let report=null,busy=false;
+let storage,idb,locks;
+try{storage=window.localStorage;void storage.length}catch{storage=null}
+try{idb=window.indexedDB}catch{}
+try{locks=navigator.locks}catch{}
+const enumeration=typeof idb?.databases==="function";
+const hasLock=typeof locks?.request==="function";
+el("origin").textContent=location.origin;
+el("address").textContent=location.href;
+el("apis").textContent="LocalStorage: "+(storage?"readable":"unavailable")+" · IndexedDB: "+(idb?"available":"unavailable")+" · database enumeration: "+(enumeration?"supported":"unavailable")+" · shared Web Lock: "+(hasLock?"available":"unavailable");
+
+function update(){
+  const eligible=!!report?.successful&&hasLock&&!busy;
+  el("inspect").disabled=busy;
+  el("download").disabled=busy||!report;
+  el("ack").disabled=!eligible;
+  el("reset").disabled=!eligible||!checks.every(c=>c.checked);
+}
+function clearAcknowledgements(){checks.forEach(c=>{c.checked=false})}
+function list(id,values){el(id).replaceChildren(...values.map(value=>{const li=document.createElement("li");li.textContent=value;return li}))}
+function readLocal(key){
+  try{
+    const rawValue=storage.getItem(key);
+    if(rawValue===null)return {key,state:"ABSENT",bytes:0};
+    const item={key,state:"PRESENT",bytes:new TextEncoder().encode(rawValue).length,rawValue};
+    try{
+      const value=JSON.parse(rawValue);
+      item.parseable=true;
+      if(Array.isArray(value))item.recordCount=value.length;
+      if(key===keys[2]&&value&&typeof value==="object"){
+        for(const field of ["markerVersion","writerCompatibility","state","migrationId","transitionId"]){
+          if(typeof value[field]==="string"||typeof value[field]==="number")(item.metadata??={})[field]=value[field];
+        }
+      }
+    }catch{item.parseable=false}
+    return item;
+  }catch(e){return {key,state:"UNKNOWN",error:err(e)}}
+}
+function readListedDatabase(){
+  return new Promise((resolve,reject)=>{
+    const open=idb.open(database);
+    open.onupgradeneeded=()=>open.transaction.abort();
+    open.onerror=()=>reject(open.error||Error("Read-only open failed"));
+    open.onblocked=()=>reject(Error("Inspection connection was blocked"));
+    open.onsuccess=()=>{
+      const db=open.result;
+      db.onversionchange=()=>db.close();
+      try{
+        const storeNames=Array.from(db.objectStoreNames);
+        const output={name:database,state:"PRESENT",version:db.version,storeNames,stores:{}};
+        if(!storeNames.length){db.close();resolve(output);return}
+        const tx=db.transaction(storeNames,"readonly");
+        tx.oncomplete=()=>{db.close();resolve(output)};
+        tx.onabort=()=>{db.close();reject(tx.error||Error("Read-only transaction aborted"))};
+        for(const name of storeNames){
+          const store=tx.objectStore(name);
+          const target=output.stores[name]={count:0,entries:[]};
+          const cursor=store.openCursor();
+          cursor.onsuccess=()=>{
+            const row=cursor.result;
+            if(!row)return;
+            target.count++;
+            target.entries.push({key:row.primaryKey,value:row.value});
+            if(name==="metadata"&&row.primaryKey==="state"&&row.value&&typeof row.value==="object"){
+              const v=row.value;
+              output.metadata={schemaVersion:v.schemaVersion,primary:v.primary,generation:v.generation,recordCount:v.recordCount,writerCompatibility:v.writerCompatibility,authorityState:v.authority?.state,migrationId:v.authority?.migrationId};
+            }
+            row.continue();
+          };
+        }
+      }catch(e){db.close();reject(e)}
+    };
+  });
+}
+async function inspect(){
+  const local=keys.map(readLocal);
+  const result={kind:"MY_TRACK_PASSPORT_STORAGE_DIAGNOSTIC_NOT_BACKUP",inspectedAt:new Date().toISOString(),origin:location.origin,page:location.href,inventory:{localStorage:keys,indexedDB:[database]},localStorage:local,indexedDB:{enumeration,items:[]},sharedWriteLock:hasLock};
+  let item={name:database,state:"UNKNOWN"};
+  if(!idb)item.error="IndexedDB unavailable.";
+  else if(!enumeration)item.error="This browser offers no enumerating API. Inspection will not open a potentially absent database.";
+  else{
+    try{
+      const entries=await idb.databases();
+      const listed=entries.find(row=>row.name===database);
+      if(listed){
+        item.listed=true;item.version=listed.version;
+        Object.assign(item,await readListedDatabase());
+      }else item.state="ABSENT";
+    }catch(e){item.error=err(e)}
+  }
+  result.indexedDB.items.push(item);
+  result.successful=local.every(v=>v.state!=="UNKNOWN")&&!!idb&&(!enumeration||item.state!=="UNKNOWN");
+  return result;
+}
+function renderInspection(){
+  const db=report.indexedDB.items[0];
+  el("inspection").textContent=report.successful?(db.state==="UNKNOWN"?"Inspected with limitations; IndexedDB state UNKNOWN.":"Inspection complete."):"Inspection incomplete. Reset disabled.";
+  list("items",[
+    ...report.localStorage.map(v=>v.key+": "+v.state+(v.bytes!==undefined?" · "+v.bytes+" bytes":"")+(v.parseable!==undefined?" · JSON "+(v.parseable?"valid":"invalid"):"")+(v.recordCount!==undefined?" · "+v.recordCount+" records":"")+(v.metadata?" · "+JSON.stringify(v.metadata):"")+(v.error?" · "+v.error:"")),
+    database+": "+db.state+(db.version!==undefined?" · version "+db.version:"")+(db.storeNames?.length?" · "+db.storeNames.map(n=>n+" ("+db.stores[n].count+")").join(", "):"")+(db.metadata?" · "+JSON.stringify(db.metadata):"")+(db.error?" · "+db.error:"")
+  ]);
+  if(!hasLock)el("reset-status").textContent="Reset unavailable: this browser cannot acquire the application’s shared Web Lock.";
+}
+el("inspect").onclick=async()=>{
+  busy=true;report=null;clearAcknowledgements();update();
+  try{report=await inspect();renderInspection()}
+  catch(e){el("inspection").textContent="Inspection failed: "+err(e)}
+  finally{busy=false;update()}
+};
+el("download").onclick=()=>{
+  if(!report)return;
+  try{
+    const seen=new WeakSet();
+    const json=JSON.stringify(report,(_,value)=>{
+      if(typeof value==="bigint")return {$type:"BigInt",value:String(value)};
+      if(value instanceof Blob)return {$type:"Blob",bytes:value.size,mime:value.type,contentOmitted:true};
+      if(value instanceof ArrayBuffer)return {$type:"ArrayBuffer",bytes:Array.from(new Uint8Array(value))};
+      if(ArrayBuffer.isView(value))return {$type:value.constructor.name,bytes:Array.from(new Uint8Array(value.buffer,value.byteOffset,value.byteLength))};
+      if(value instanceof Map)return {$type:"Map",entries:Array.from(value.entries())};
+      if(value instanceof Set)return {$type:"Set",values:Array.from(value)};
+      if(value&&typeof value==="object"){if(seen.has(value))return {$diagnostic:"Repeated or circular reference omitted"};seen.add(value)}
+      return value;
+    },2);
+    const target=URL.createObjectURL(new Blob([json],{type:"application/json"}));
+    const a=document.createElement("a");
+    a.href=target;a.download="my-track-passport-storage-diagnostic-"+Date.now()+".json";
+    document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(target),60000);
+  }catch(e){el("inspection").textContent="Diagnostic download failed: "+err(e)}
+};
+checks.forEach(c=>c.onchange=update);
+function deleteDatabase(onBlocked){
+  return new Promise((resolve,reject)=>{
+    const request=idb.deleteDatabase(database);
+    request.onblocked=onBlocked;
+    request.onerror=()=>reject(request.error||Error("IndexedDB deletion request failed"));
+    request.onsuccess=()=>resolve();
+  });
+}
+function show(outcomes){list("outcomes",Object.entries(outcomes).map(([name,status])=>name+": "+status))}
+el("reset").onclick=async()=>{
+  if(busy||el("reset").disabled)return;
+  if(!confirm("Permanently delete the four listed My Track Passport storage targets at "+location.origin+"? This cannot be undone from this page."))return;
+  busy=true;report=null;clearAcknowledgements();update();
+  const outcomes=Object.fromEntries([database,...keys].map(name=>[name,"NOT ATTEMPTED"]));
+  show(outcomes);
+  el("reset-status").textContent="Requesting the shared application write lock…";
+  el("verification").textContent="Verification pending.";
+  try{
+    await locks.request(lockName,{mode:"exclusive",ifAvailable:true},async lock=>{
+      if(!lock)throw Error("Shared write lock is busy. Close other app instances, inspect and retry.");
+      let databaseDeleted=false;
+      try{
+        await deleteDatabase(()=>{
+          outcomes[database]="DELETION BLOCKED · request still pending";
+          show(outcomes);
+          el("reset-status").textContent="Database deletion is blocked by an open connection. Close other tabs and installed app instances. This request may complete automatically when they close.";
+          el("verification").textContent="Reset incomplete. LocalStorage has not been touched. Do not reopen the app.";
+        });
+        databaseDeleted=true;
+        outcomes[database]="DELETE REQUEST SUCCEEDED · verifying";
+        for(const key of keys){
+          try{storage.removeItem(key);outcomes[key]="REMOVAL REQUESTED · verifying"}
+          catch(e){outcomes[key]="DELETION FAILED · "+err(e)}
+        }
+      }catch(e){
+        outcomes[database]="DELETION FAILED · "+err(e);
+      }
+      report=await inspect();
+      renderInspection();
+      const db=report.indexedDB.items[0];
+      if(databaseDeleted){
+        outcomes[database]=db.state==="PRESENT"?"VERIFICATION UNAVAILABLE · database present after deletion"
+          :db.state==="ABSENT"?"VERIFIED REMOVED · enumeration and delete completion"
+          :!enumeration?"VERIFIED REMOVED · native delete completed; enumeration unavailable"
+          :"VERIFICATION UNAVAILABLE · post-delete enumeration failed";
+      }
+      for(const v of report.localStorage){
+        if(v.state==="ABSENT")outcomes[v.key]="VERIFIED REMOVED · absent";
+        else if(v.state==="UNKNOWN")outcomes[v.key]+=" · VERIFICATION UNAVAILABLE";
+        else if(!outcomes[v.key].startsWith("DELETION FAILED"))outcomes[v.key]+=" · still present";
+      }
+      const complete=Object.values(outcomes).every(text=>text.startsWith("VERIFIED REMOVED"));
+      el("reset-status").textContent=complete?"Reset complete.":"Reset incomplete. Review each target before retrying.";
+      el("verification").textContent=complete?"Verified. Close this maintenance page and reopen the normal My Track Passport app. Expect the new-user storage initialization screen.":"Some targets remain or could not be verified. Inspect again before retrying. Do not reopen the app yet.";
+    });
+  }catch(e){
+    el("reset-status").textContent="Reset could not complete: "+err(e);
+    el("verification").textContent="VERIFICATION UNAVAILABLE. Inspect again before retrying.";
+  }finally{show(outcomes);busy=false;update()}
+};
+update();
+</script>
+</body></html>
