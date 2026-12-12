@@ -4,6 +4,7 @@
     {
       "id": "wimbledon",
       "name": "Wimbledon Park Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -95,6 +96,7 @@
     {
       "id": "regents-park",
       "name": "Regent's Park Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Dirt",
         "environment": "outdoor",
@@ -168,6 +170,7 @@
     {
       "id": "crystal-palace-nsc",
       "name": "Crystal Palace National Sports Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -243,6 +246,7 @@
     {
       "id": "jim-peters-stadium",
       "name": "Jim Peters Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -318,6 +322,7 @@
     {
       "id": "erith-stadium",
       "name": "Erith Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -394,6 +399,7 @@
     {
       "id": "newham-leisure-centre-outdoor",
       "name": "Newham Leisure Centre Outdoor Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -469,6 +475,7 @@
     {
       "id": "perivale-park",
       "name": "Perivale Park Athletics Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -544,6 +551,7 @@
     {
       "id": "cricklefields-stadium",
       "name": "Cricklefields Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -618,6 +626,7 @@
     {
       "id": "hornchurch-stadium",
       "name": "Hornchurch Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -693,6 +702,7 @@
     {
       "id": "feltham-running-track",
       "name": "Feltham Running Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -768,6 +778,7 @@
     {
       "id": "queen-elizabeth-ii-stadium",
       "name": "Queen Elizabeth II Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -843,6 +854,7 @@
     {
       "id": "battersea",
       "name": "Battersea Park Millennium Arena",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -918,6 +930,7 @@
     {
       "id": "tooting",
       "name": "Tooting Bec Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -993,6 +1006,7 @@
     {
       "id": "ladywell",
       "name": "The Alex Yee Ladywell Arena",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1068,6 +1082,7 @@
     {
       "id": "canons",
       "name": "Canons House and Grounds",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Dirt",
         "environment": "outdoor",
@@ -1140,6 +1155,7 @@
     {
       "id": "lee-valley-indoor",
       "name": "Lee Valley Athletics Centre Indoor",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "indoor",
@@ -1214,6 +1230,7 @@
     {
       "id": "lee-valley-outdoor",
       "name": "Lee Valley Athletics Centre Outdoor",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1289,6 +1306,7 @@
     {
       "id": "mile-end",
       "name": "Mile End Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1364,6 +1382,7 @@
     {
       "id": "victoria-park",
       "name": "Victoria Park Athletics Arena",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Dirt",
         "environment": "outdoor",
@@ -1436,6 +1455,7 @@
     {
       "id": "linford-christie",
       "name": "Linford Christie Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1511,6 +1531,7 @@
     {
       "id": "paddington-recreation",
       "name": "Paddington Recreation Ground",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1584,6 +1605,7 @@
     {
       "id": "sutcliffe",
       "name": "Sutcliffe Park Athletics Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1658,6 +1680,7 @@
     {
       "id": "finsbury",
       "name": "Finsbury Park Athletics Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1733,6 +1756,7 @@
     {
       "id": "kingsmeadow",
       "name": "Kingsmeadow Athletics Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1808,6 +1832,7 @@
     {
       "id": "poole-road",
       "name": "Poole Road Athletics Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1881,6 +1906,7 @@
     {
       "id": "sutton",
       "name": "Sutton Arena",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -1955,6 +1981,7 @@
     {
       "id": "parliament-hill",
       "name": "Parliament Hill Fields Athletics Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2028,6 +2055,7 @@
     {
       "id": "london-marathon-community",
       "name": "London Marathon Community Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2103,6 +2131,7 @@
     {
       "id": "southwark-park",
       "name": "Southwark Park Sports And Athletics Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2177,6 +2206,7 @@
     {
       "id": "croydon-sports-arena",
       "name": "Croydon Sports Arena",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2251,6 +2281,7 @@
     {
       "id": "sir-mo-farah",
       "name": "Sir Mo Farah Athletics Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2325,6 +2356,7 @@
     {
       "id": "ashton-playing-fields",
       "name": "Ashton Playing Fields",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2400,6 +2432,7 @@
     {
       "id": "barn-elms",
       "name": "Barn Elms Athletics Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2477,6 +2510,7 @@
     {
       "id": "norman-park-community",
       "name": "Norman Park Community Sports Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2551,6 +2585,7 @@
     {
       "id": "bannister-outdoor",
       "name": "Bannister Outdoor Sports Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2625,6 +2660,7 @@
     {
       "id": "harrow-school",
       "name": "Harrow School Sports Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2699,6 +2735,7 @@
     {
       "id": "stonex-stadium",
       "name": "StoneX Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2775,6 +2812,7 @@
     {
       "id": "new-river-leisure-centre",
       "name": "New River Leisure Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2855,6 +2893,7 @@
     {
       "id": "willesden-sports-centre",
       "name": "Willesden Sports Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -2931,6 +2970,7 @@
     {
       "id": "waltham-forest-feel-good",
       "name": "Waltham Forest Feel Good Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -3006,6 +3046,7 @@
     {
       "id": "hillingdon-athletics-stadium",
       "name": "Hillingdon Athletics Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -3082,6 +3123,7 @@
     {
       "id": "brunel-university",
       "name": "Brunel University Running Track",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -3157,6 +3199,7 @@
     {
       "id": "osterley",
       "name": "Osterley Sports and Athletics Centre",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
@@ -3231,6 +3274,7 @@
     {
       "id": "london-stadium",
       "name": "London Stadium",
+      "timeZone": "Europe/London",
       "specifications": {
         "surface": "Synthetic",
         "environment": "outdoor",
