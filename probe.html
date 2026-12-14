@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>隔离能力探测 · MTP</title>
+<style>body{font:17px/1.6 system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem;color:#172b38}button{padding:.8rem;margin:.4rem;background:#12524b;color:white;border:0;border-radius:.5rem}pre{background:#eff6f4;white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem}</style>
+<h1>Safari / Chrome 隔离探测</h1>
+<p>仅在专用测试 HTTPS 站点运行。创建独立随机命名的合成库并保留。结果仅显示在本页。请保存两页截图。</p>
+<p>在 A 页运行检查并持锁，再打开 B 页尝试锁，必须显示 BUSY。回 A 释放，等到 RELEASED 后在 B 再试，必须显示 ACQUIRED。</p>
+<button id="run">A · 能力检查</button><button id="hold">A · 持锁</button>
+<a href="./probe.html?B" target="_blank" rel="noopener">打开 B 页</a>
+<button id="tryLock">B · 尝试锁</button><button id="release">A · 释放</button>
+<pre id="log"></pre>
+<script>
+const out = document.querySelector('#log');
+const log = message => out.textContent += new Date().toISOString()+' '+message+'\n';
+const lockName='mtp-isolated-probe-exclusive-01';
+const pageB = location.search === '?B';
+log(location.origin+' '+(pageB?'B':'A')+' '+navigator.userAgent+' secure='+isSecureContext);
+function bind(id,fn) {
+  const button=document.getElementById(id);
+  button.disabled = pageB !== (id==='tryLock') || !isSecureContext || location.protocol!=='https:';
+  button.onclick=async()=>{button.disabled=true;try{await fn()}catch(e){log('FAIL '+e)}finally{button.disabled=false}};
+}
+function open(name,initial) {
+  return new Promise((resolve,reject)=>{
+    const req=indexedDB.open(name);
+    req.onupgradeneeded=()=>{
+      if(!initial){req.transaction.abort();return}
+      req.result.createObjectStore('synthetic');
+    };
+    req.onblocked=()=>reject(Error('blocked'));
+    req.onerror=()=>reject(req.error);
+    req.onsuccess=()=>resolve(req.result);
+  });
+}
+function transact(db,write,value){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('synthetic',write?'readwrite':'readonly');
+    const store=tx.objectStore('synthetic');
+    const req=write?store.add(value,'sample'):store.get('sample');
+    tx.oncomplete=()=>resolve(req.result);
+    tx.onabort=()=>reject(tx.error);
+  });
+}
+bind('run', async()=>{
+  const check=async(label,fn)=>{try{await fn();log(label+' PASS')}catch(e){log(label+' FAIL '+e)}};
+  await check('random',()=>{const bytes=crypto.getRandomValues(new Uint8Array(32));if(!bytes.some(Boolean))throw Error('empty')});
+  await check('SHA-256',async()=>{
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('abc'));
+    if(Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('')!=='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')throw Error('digest');
+  });
+  const name='mtp-capability-only-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+  log(name);
+  await check('enumeration',async()=>{if(!Array.isArray(await indexedDB.databases()))throw Error('inventory')});
+  await check('independent read',async()=>{
+    const a=await open(name,true);
+    try{await transact(a,true,name);log('WRITE COMPLETE')}finally{a.close()}
+    const b=await open(name,false);
+    try{if(await transact(b,false)!==name)throw Error('read mismatch')}finally{b.close()}
+  });
+  await check('listed after reopen',async()=>{if(!(await indexedDB.databases()).some(x=>x.name===name&&x.version===1))throw Error('missing')});
+  log('DONE');
+});
+let unlock;
+bind('hold',async()=>{
+  await navigator.locks.request(lockName,{mode:'exclusive'},()=>new Promise(resolve=>{unlock=resolve;log('HELD')}));
+  unlock=null;log('RELEASED');
+});
+bind('release',()=>unlock?.());
+bind('tryLock',()=>navigator.locks.request(lockName,{mode:'exclusive',ifAvailable:true},lock=>log(lock?'ACQUIRED':'BUSY')));
+</script></html>
