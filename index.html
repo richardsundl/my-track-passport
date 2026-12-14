@@ -1,3 +1,34 @@
+<!--
+index_v21: Uses a dedicated IndexedDB database for all visit records, with atomic writes, independent verification and cross-tab updates.
+           Adds first-use setup, v21 JSON backup and recovery, and a Total visits count alongside Tracks visited.
+           Fixes the initial Track Directory map view and moves Extra Running below Events entered.
+index_v20: Standardises UTC times and competition results, adds Extra Running and global time-conflict checks,
+           and strengthens storage integrity, backup and recovery.
+index_v19: Modularises CSS and JavaScript by responsibility with a native ES Module entry point.
+           Retains the IndexedDB Schema v2 and JSON v14 backup contracts.
+index_v18: Promotes managed IndexedDB v2 to the primary visit-record store through explicit source choice and guarded COPY → VERIFY → 
+           SWITCH migration; preserves the LocalStorage source data.
+index_v17: Adds a dedicated visit-record detail page with edit/delete actions, redesigned visit-history cards with compact summaries 
+           and formatted dates, mobile swipe shortcuts, and a one-minute minimum training duration.
+index_v16: Adds hour-minute-second training and warm-up durations, track/field result-format and World Athletics scoring-limit validation, 
+           responsive visit-form layouts, and improved map controls, search, and mobile full-screen navigation.
+index_v15: Loads Track Cards from data/tracks.json with nested data validation; List mode shows standard lanes only while full details retain 
+           additional or unavailable lane information.
+index_v14: Redesigns visit records for multiple roles, updated history and distance statistics.
+index_v13: Adds dedicated track-card pages, category-based competition events including Race Walking and 300m, and a trajectory shortcut.
+index_v12: Centralizes record storage, validates backups and events, and safely handles missing times and directory-load failures.
+index_v11: Refines visit statistics and location handling.
+index_v10: Adds user location, nearby-track search and distance sorting, including custom map locations.
+index_v8: Adds visit start times, durations and warm-up details, and expands track information.
+index_v7: Adds map and list views, visit-status markers and track-detail popups.
+index_v6: Adds compact, expandable track cards and expanded directory filters.
+index_v5: Adds JSON backup export and import.
+index_v4: Splits the app into Track Directory and Visit History pages.
+index_v3: Adds Track and Field competition categories with event-specific entry fields.
+index_v2: Adds training, competition and spectating records, plus visit history and summaries.
+index_v1: Combines check-ins and running logs into unified visit records and migrates legacy data.
+index_v0: Original track directory with visit check-ins and running-distance logs.
+-->
 <!DOCTYPE html>
 <html lang="en">
 <head>
