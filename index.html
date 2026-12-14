@@ -1,32 +1,3 @@
-<!--
-index_v20: Standardises UTC times and competition results, adds Extra Running and global time-conflict checks,
-           and strengthens storage integrity, backup and recovery.
-index_v19: Modularises CSS and JavaScript by responsibility with a native ES Module entry point.
-           Retains the IndexedDB Schema v2 and JSON v14 backup contracts.
-index_v18: Promotes managed IndexedDB v2 to the primary visit-record store through explicit source choice and guarded COPY → VERIFY → 
-           SWITCH migration; preserves the LocalStorage source data.
-index_v17: Adds a dedicated visit-record detail page with edit/delete actions, redesigned visit-history cards with compact summaries 
-           and formatted dates, mobile swipe shortcuts, and a one-minute minimum training duration.
-index_v16: Adds hour-minute-second training and warm-up durations, track/field result-format and World Athletics scoring-limit validation, 
-           responsive visit-form layouts, and improved map controls, search, and mobile full-screen navigation.
-index_v15: Loads Track Cards from data/tracks.json with nested data validation; List mode shows standard lanes only while full details retain 
-           additional or unavailable lane information.
-index_v14: Redesigns visit records for multiple roles, updated history and distance statistics.
-index_v13: Adds dedicated track-card pages, category-based competition events including Race Walking and 300m, and a trajectory shortcut.
-index_v12: Centralizes record storage, validates backups and events, and safely handles missing times and directory-load failures.
-index_v11: Refines visit statistics and location handling.
-index_v10: Adds user location, nearby-track search and distance sorting, including custom map locations.
-index_v8: Adds visit start times, durations and warm-up details, and expands track information.
-index_v7: Adds map and list views, visit-status markers and track-detail popups.
-index_v6: Adds compact, expandable track cards and expanded directory filters.
-index_v5: Adds JSON backup export and import.
-index_v4: Splits the app into Track Directory and Visit History pages.
-index_v3: Adds Track and Field competition categories with event-specific entry fields.
-index_v2: Adds training, competition and spectating records, plus visit history and summaries.
-index_v1: Combines check-ins and running logs into unified visit records and migrates legacy data.
-index_v0: Original track directory with visit check-ins and running-distance logs.
--->
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -52,12 +23,30 @@ index_v0: Original track directory with visit check-ins and running-distance log
 
     <div id="visit-data-status" role="status" aria-live="polite">
       <span id="visit-data-status-message">Loading visit records…</span>
-      <button type="button" id="writer-activation" hidden disabled>Review writer fence activation</button>
-      <div id="visit-recovery-controls"></div>
-      <div id="visit-integrity-controls"></div>      <section id="storage-source-choice" hidden style="margin:.75rem auto;max-width:42rem;padding:1rem;border:1px solid #b7c8d8;border-radius:.5rem;background:#f6f9fc;text-align:left">
-        <h2>Choose where to keep your records</h2><p id="storage-source-choice-message"></p>
-        <button type="button" id="choose-local-storage-button" disabled>Use Local Storage</button><p id="storage-source-choice-error" role="alert"></p>
-      </section>
+      <div id="v21-first-use" hidden>
+        <button type="button" id="start-empty" disabled>New user</button>
+        <button type="button" id="restore-new" disabled>Import backup</button>
+        <input type="file" id="new-backup" style="display:none" accept=".json,application/json" hidden disabled>
+        <div id="new-error" role="alert"></div>
+      </div>
+      <div id="recovery-tools" hidden>
+        <p>Damaged records. Save a private diagnostic file before recovery. It cannot be imported.</p>
+        <button id="diagnose" disabled>Download diagnostic</button>
+        <label><input type="checkbox" id="diagnostic-saved" disabled>I saved the diagnostic file</label>
+        <button id="recover-file" disabled>Recover from v21 backup</button>
+      </div>
+      <div id="transfer-message" style="overflow-wrap:anywhere"></div>
+      <button id="review-transfer" hidden>Check current records</button>
+      <dialog id="replace-dialog" style="max-width:min(90vw,34rem)">
+        <form method="dialog">
+          <h2>Replace all records?</h2>
+          <p id="replace-preview" style="white-space:pre-line;overflow-wrap:anywhere"></p>
+          <button value="cancel" autofocus>Cancel</button>
+          <button value="replace">Confirm full replacement</button>
+        </form>
+      </dialog>
+      <button type="button" id="check-write" hidden>Check saved records</button>
+      <button id="check-created" type="button" hidden>Check current storage</button>
     </div>
 
 
@@ -72,33 +61,28 @@ index_v0: Original track directory with visit check-ins and running-distance log
     <strong id="visited-count">0</strong>
   </div>
 
+  <div class="stat-card"><p>Total distance on track</p><strong id="total-distance">0 km</strong></div>
+  <div class="stat-card"><p>Total visits</p><strong id="total-visits">0</strong></div>
   <div class="stat-card"><p>Training distance</p><strong id="total-training-distance">0 km</strong></div>
   <div class="stat-card"><p>Competition distance</p><strong id="total-competition-distance">0 km</strong></div>
-  <div class="stat-card total-distance-card"><p>Total distance on track</p><strong id="total-distance">0 km</strong></div>
 </section>
 
 <section class="backup-section page-panel records-page">
   <h2>Data backup</h2>
   <p>Export your visit records or restore them from a backup file.</p>
 
-  <button type="button" id="export-backup-button" disabled data-app-action="export">
+  <button type="button" id="export-backup-button" disabled>
     Export backup
   </button>
 
   <button type="button" id="import-backup-button" disabled class="secondary"
-    data-app-action="import">
+   >
     Import backup
   </button>
 
-  <section id="storage-migration-controls" hidden style="margin-top:1rem;padding-top:1rem;border-top:1px solid #d4dce4">
-    <h3>Move storage to this browser’s database</h3>
-    <p>Your Local Storage data will remain in place. Save a current backup before continuing.</p>
-    <label><input type="checkbox" id="migration-backup-saved" disabled> I have saved the downloaded backup somewhere safe.</label>
-    <button type="button" id="start-storage-migration-button" disabled>Move records to IndexedDB</button>
-    <p id="storage-migration-status" role="status" aria-live="polite"></p>
-  </section>  <input
+  <input
     type="file"
-    id="backup-file" disabled data-app-action="backup-file"
+    id="backup-file" disabled
     accept=".json,application/json"
     style="display:none"
   >
@@ -292,7 +276,7 @@ index_v0: Original track directory with visit check-ins and running-distance log
       <div id="visit-record-detail-content"></div>
     </section>
 
-    <footer>My Track Passport · A personal athletics track collection · v20</footer>
+    <footer>My Track Passport · A personal athletics track collection · v21</footer>
   
 <div id="map-track-popup" class="map-popup-backdrop"
      data-app-action="map-backdrop">
