@@ -39,7 +39,7 @@
     .upload p { color:var(--muted);font-size:11px;margin:5px 0 13px; }
     .choose { border:0;border-radius:8px;background:#1b6247;color:white;font-weight:700;font-size:12px;padding:9px 14px;cursor:pointer; }
     .choose:hover { background:#124c36; }
-    #file-input { display:none; }
+
     .file-name { display:none; margin-top:10px; color:#53635b; font-size:11px; overflow-wrap:anywhere; }
     .section-title { margin:22px 0 12px; font-size:12px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; color:#65756c; }
     .activity-title { min-height:24px; margin:0; font-size:17px; letter-spacing:-.02em; overflow-wrap:anywhere; }
@@ -128,7 +128,7 @@
           <div class="upload-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
           <strong>Import an activity file</strong><p>FIT, TCX, GPX, KML or CSV · Choose a file or drag it here</p>
           <button class="choose" id="choose-file" type="button">Choose activity file</button>
-          <input id="file-input" type="file">
+
           <div class="file-name" id="file-name"></div>
         </div>
         <p class="status" id="status" role="status" aria-live="polite"></p>
@@ -165,7 +165,7 @@
   <script>
     (() => {
       const $ = (id) => document.getElementById(id);
-      const input = $('file-input'), zone = $('drop-zone');
+      const zone = $('drop-zone');
       let map = null, routeLayer = null, markers = null, areaLayers = [], paceMarker = null, activity = null, trimStart = 0, trimEnd = 0, paceSamples = [], paceSelected = [], pacePinned = false, paceViewStart = null, paceViewEnd = null, paceFullStart = null, paceFullEnd = null;
       const targetAreas = [
         [[51.438953,-0.208870],[51.439060,-0.208484],[51.439063,-0.208060],[51.438110,-0.206784],[51.437910,-0.206891],[51.437665,-0.207084],[51.437588,-0.207449],[51.437529,-0.207759],[51.438573,-0.209266],[51.438800,-0.209049]],
@@ -505,7 +505,20 @@
           setStatus(message,!hasAreaTrack||Boolean(result.warning));
         } catch(err) { if(sequence===importSequence)setStatus(err.message||'Could not read this activity file.',true); }
       }
-      $('choose-file').addEventListener('click',()=>input.click());
+      $('choose-file').addEventListener('click',()=>{
+        // Create a fresh picker without an accept or capture filter.
+        const picker=document.createElement('input');
+        picker.type='file';
+        picker.style.cssText='position:fixed;left:-9999px;opacity:0';
+        picker.addEventListener('change',()=>{
+          const file=picker.files?.[0];
+          picker.remove();
+          if(file)loadFile(file);
+        },{once:true});
+        picker.addEventListener('cancel',()=>picker.remove(),{once:true});
+        document.body.appendChild(picker);
+        picker.click();
+      });
       $('trim-start').addEventListener('input',e=>{ trimStart=Math.max(activity.areaWindow.start,Math.min(Number(e.target.value),trimEnd-1)); renderTrim(); });
       $('trim-end').addEventListener('input',e=>{ trimEnd=Math.min(activity.areaWindow.end,Math.max(Number(e.target.value),trimStart+1)); renderTrim(); });
       $('trim-reset').addEventListener('click',()=>{if(!activity)return;trimStart=activity.areaWindow.start;trimEnd=activity.areaWindow.end;renderTrim();});
@@ -538,7 +551,7 @@
         else if(event.key==='Home'){const span=paceViewEnd-paceViewStart;paceViewStart=paceFullStart;paceViewEnd=paceViewStart+span;event.preventDefault();drawPaceChart();}
         else if(event.key==='End'){const span=paceViewEnd-paceViewStart;paceViewEnd=paceFullEnd;paceViewStart=paceViewEnd-span;event.preventDefault();drawPaceChart();}
       });
-      input.addEventListener('change',()=>{ loadFile(input.files[0]); input.value=''; });
+
       for (const event of ['dragenter','dragover']) zone.addEventListener(event,e=>{e.preventDefault();zone.classList.add('drag');});
       for (const event of ['dragleave','drop']) zone.addEventListener(event,e=>{e.preventDefault();zone.classList.remove('drag');});
       zone.addEventListener('drop',e=>loadFile(e.dataTransfer.files[0]));
