@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#f3f5f2">
-  <title>GPX Track Viewer · My Track Passport</title>
+  <title>Activity Track Viewer · My Track Passport</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <style>
@@ -117,17 +117,17 @@
       <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 18.5c3.1 0 3.6-8 7-8s3.7 5 6.3 5S20 10 20 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="4" cy="18.5" r="2" fill="currentColor"/><circle cx="20" cy="6" r="2" fill="currentColor"/></svg></span> My Track Passport</div>
       <a class="back" href="index.html">← Back to passport</a>
     </nav>
-    <section class="intro"><p class="eyebrow">Activity importer · Preview</p><h1>Your route, on the map.</h1><p class="subtitle">Drop in a GPX file to explore your activity and its key stats.</p></section>
+    <section class="intro"><p class="eyebrow">Activity importer · Preview</p><h1>Your route, on the map.</h1><p class="subtitle">Import a FIT, TCX, GPX, KML or CSV file to explore your route, time in the marked areas and pace.</p></section>
     <section class="workspace">
       <article class="map-card">
-        <div class="map-head"><div class="map-label"><span class="live-dot"></span> Route map</div><span class="map-hint" id="point-hint">Waiting for a GPX file</span></div>
-        <div id="map"><div class="map-empty" id="map-empty"><svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M12 49 25 18l15 29 12-30" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="49" r="5" fill="#eef4ef" stroke="currentColor" stroke-width="3"/><circle cx="52" cy="17" r="5" fill="#eef4ef" stroke="currentColor" stroke-width="3"/><path d="m22 42 7-4 8 5 7-3" stroke="#7ca58a" stroke-width="2" stroke-dasharray="3 4"/></svg><strong>Your next activity starts here</strong><span>Upload a GPX track and the route will appear on this map.</span></div></div>
+        <div class="map-head"><div class="map-label"><span class="live-dot"></span> Route map</div><span class="map-hint" id="point-hint">Waiting for an activity file</span></div>
+        <div id="map"><div class="map-empty" id="map-empty"><svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M12 49 25 18l15 29 12-30" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="49" r="5" fill="#eef4ef" stroke="currentColor" stroke-width="3"/><circle cx="52" cy="17" r="5" fill="#eef4ef" stroke="currentColor" stroke-width="3"/><path d="m22 42 7-4 8 5 7-3" stroke="#7ca58a" stroke-width="2" stroke-dasharray="3 4"/></svg><strong>Your next activity starts here</strong><span>Choose or drop a FIT, TCX, GPX, KML or CSV file to display its route.</span></div></div>
       </article>
       <aside class="side-card">
         <div class="upload" id="drop-zone">
           <div class="upload-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-          <strong>Import a GPX file</strong><p>Choose a file or drag it into this area</p>
-          <button class="choose" id="choose-file" type="button">Choose GPX file</button>
+          <strong>Import an activity file</strong><p>FIT, TCX, GPX, KML or CSV · Choose a file or drag it here</p>
+          <button class="choose" id="choose-file" type="button">Choose activity file</button>
           <input id="file-input" type="file">
           <div class="file-name" id="file-name"></div>
         </div>
@@ -142,15 +142,14 @@
         <div class="stats" aria-live="polite">
           <div class="stat"><span class="stat-label">First area entry</span><span class="stat-value small" id="first-area-entry">—</span></div>
           <div class="stat"><span class="stat-label">Last area exit</span><span class="stat-value small" id="last-area-exit">—</span></div>
-          <div class="stat"><span class="stat-label">Start time</span><span class="stat-value small" id="start-time">—</span></div>
-          <div class="stat"><span class="stat-label">Finish time</span><span class="stat-value small" id="finish-time">—</span></div>
+          <div class="stat"><span class="stat-label">Duration</span><span class="stat-value" id="duration-span">—</span></div>
           <div class="stat"><span class="stat-label">Time in areas</span><span class="stat-value" id="duration">—</span></div>
-          <div class="stat"><span class="stat-label">Distance in area</span><span class="stat-value" id="distance">—</span></div>
+          <div class="stat"><span class="stat-label">Distance in areas</span><span class="stat-value" id="distance">—</span></div>
           <div class="stat stat-points"><span class="stat-label">Track points</span><div class="point-counts"><span class="point-count"><strong id="points-total">—</strong><small>Total</small></span><span class="point-count"><strong id="points-area">—</strong><small>Initially in areas</small></span><span class="point-count"><strong id="points-trimmed">—</strong><small>Kept after trim</small></span></div></div>
           <div class="stat"><span class="stat-label">Elevation gain</span><span class="stat-value" id="elevation-gain">—</span></div>
           <div class="stat"><span class="stat-label">Elevation range</span><span class="stat-value" id="elevation-range">—</span></div>
         </div>
-        <p class="empty-note">Your file is read locally in this browser. This preview does not upload or save activity data yet.</p>
+        <p class="empty-note">Files are read locally in this browser. CSV files need latitude and longitude columns. Time and elevation are optional. Pace and time statistics require timestamps.</p>
       </aside>
     </section>
     <section class="pace-card" id="pace-card" aria-label="Pace chart">
@@ -161,6 +160,8 @@
     </section>
   </main>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="js/vendor/fit-file-parser.js"></script>
+  <script src="js/activity-import.js"></script>
   <script>
     (() => {
       const $ = (id) => document.getElementById(id);
@@ -248,23 +249,24 @@
       function parseGpx(xml) {
         const doc = new DOMParser().parseFromString(xml, 'application/xml');
         if (doc.querySelector('parsererror') || localName(doc.documentElement) !== 'gpx') throw new Error('This file does not look like valid GPX.');
-        const track = Array.from(doc.getElementsByTagName('*')).find(el => localName(el) === 'trk');
-        const route = Array.from(doc.getElementsByTagName('*')).find(el => localName(el) === 'rte');
-        const container = track || route;
+        const tracks=children(doc.documentElement,'trk'), routes=children(doc.documentElement,'rte');
+        const container=tracks[0]||routes[0];
         if (!container) throw new Error('No track or route was found in this GPX file.');
-        const segments = track ? children(container, 'trkseg').map(seg => children(seg, 'trkpt')) : [children(route, 'rtept')];
-        const parsed = segments.map(seg => seg.map(pt => { const eleText=textOf(pt,'ele'); return { lat:Number(pt.getAttribute('lat')), lon:Number(pt.getAttribute('lon')), ele:eleText===''?NaN:Number(eleText), time:parseTime(textOf(pt,'time')) }; })
-          .filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat)<=90 && Math.abs(p.lon)<=180)).filter(seg => seg.length);
+        const segments=[...tracks.flatMap(track=>children(track,'trkseg').map(seg=>children(seg,'trkpt'))),...routes.map(route=>children(route,'rtept'))];
+        const parsed = segments.map(seg => seg.map(pt => { const eleText=textOf(pt,'ele'); return { lat:pt.hasAttribute('lat')?Number(pt.getAttribute('lat')):NaN, lon:pt.hasAttribute('lon')?Number(pt.getAttribute('lon')):NaN, ele:eleText===''?NaN:Number(eleText), time:parseTime(textOf(pt,'time')) }; }));
+        const metadata = Array.from(doc.getElementsByTagName('*')).find(el=>localName(el)==='metadata');
+        const name = textOf(container,'name') || (metadata && textOf(metadata,'name')) || 'Untitled activity';
+        return prepareActivity(parsed,name,textOf(container,'type'),parseTime(metadata && textOf(metadata,'time')));
+      }
+      function prepareActivity(segments,name,type='',metadataStart=null) {
+        const parsed=segments.map(seg=>seg.filter(p=>Number.isFinite(p.lat)&&Number.isFinite(p.lon)&&Math.abs(p.lat)<=90&&Math.abs(p.lon)<=180)).filter(seg=>seg.length);
         const points = parsed.flat();
         if (!points.length) throw new Error('No usable GPS points were found in this file.');
         let pointIndex=0;
         parsed.forEach((seg, segmentIndex) => seg.forEach(p => { p.index=pointIndex++; p.segmentIndex=segmentIndex; }));
-        const metadata = Array.from(doc.getElementsByTagName('*')).find(el=>localName(el)==='metadata');
-        const name = textOf(container,'name') || (metadata && textOf(metadata,'name')) || 'Untitled activity';
-        const type = textOf(container,'type');
         const areaWindow=findAreaWindow(parsed,points);
         const initialAreaPointCount=points.filter(pointInArea).length;
-        return { name,type,segments:parsed,points,areaWindow,initialAreaPointCount,metadataStart:parseTime(metadata && textOf(metadata,'time')) };
+        return { name,type,segments:parsed,points,areaWindow,initialAreaPointCount,metadataStart };
       }
       function showActivity(data) {
         initMap();
@@ -273,9 +275,6 @@
         $('activity-name').textContent=data.name;
         const typeTag=$('activity-type'); typeTag.hidden=!data.type; typeTag.textContent=data.type || 'Activity';
         activity=data; trimStart=data.areaWindow.start; trimEnd=data.areaWindow.end;
-        const originalAreaStats=selectedStats();
-        activity.initialAreaStart=originalAreaStats.start;
-        activity.initialAreaEnd=originalAreaStats.end;
         const startSlider=$('trim-start'), endSlider=$('trim-end');
         startSlider.min=String(data.areaWindow.start); endSlider.min=String(data.areaWindow.start+1); startSlider.max=String(Math.max(data.areaWindow.start,trimEnd-1)); endSlider.max=String(data.areaWindow.end); startSlider.value=String(trimStart); endSlider.value=String(trimEnd);
         $('trim-panel').style.display=trimEnd>trimStart?'block':'none';
@@ -476,10 +475,9 @@
         $('trim-start').value=String(trimStart); $('trim-end').value=String(trimEnd);
         $('trim-start-label').textContent=stats.start?fmtStart(stats.start):`${Math.round(trimStart/(points.length-1)*100)}% · point ${compact(trimStart+1)}`;
         $('trim-end-label').textContent=stats.end?fmtStart(stats.end):`${Math.round(trimEnd/(points.length-1)*100)}% · point ${compact(trimEnd+1)}`;
-        $('first-area-entry').textContent=activity.initialAreaStart?fmtStart(activity.initialAreaStart):'Not recorded';
-        $('last-area-exit').textContent=activity.initialAreaEnd?fmtStart(activity.initialAreaEnd):'Not recorded';
-        $('start-time').textContent=stats.start?fmtStart(stats.start):'Not recorded';
-        $('finish-time').textContent=stats.end?fmtStart(stats.end):'Not recorded';
+        $('first-area-entry').textContent=stats.start?fmtStart(stats.start):'Not recorded';
+        $('last-area-exit').textContent=stats.end?fmtStart(stats.end):'Not recorded';
+        $('duration-span').textContent=stats.start&&stats.end?fmtElapsed(stats.end-stats.start):'Not recorded';
         $('duration').textContent=stats.durationMs>0?fmtElapsed(stats.durationMs):'Not recorded';
         $('distance').textContent=stats.distance>0.1?(stats.distance>=1000?`${(stats.distance/1000).toFixed(2)} km`:`${Math.round(stats.distance)} m`):'0 m';
         $('points-total').textContent=compact(points.length);
@@ -491,13 +489,21 @@
         $('distance').title=stats.distance>0.1?'Distance travelled inside any shaded area':'No track distance inside any shaded area';
         renderPaceChart(stats.selected);
       }
-      function loadFile(file) {
-        if (!file) return;
-        if (!file.name.toLowerCase().endsWith('.gpx') && file.type && !/xml|gpx/i.test(file.type)) { setStatus('Please choose a .gpx file.',true); return; }
-        const reader = new FileReader();
-        reader.onload = () => { try { const data=parseGpx(String(reader.result)); showActivity(data); $('file-name').textContent=file.name; $('file-name').style.display='block'; const hasAreaTrack=selectedStats().distance>0.1; setStatus(hasAreaTrack?'GPX loaded. Distance is counted inside any shaded area.':'No track distance was found inside any shaded area.',!hasAreaTrack); } catch(err) { setStatus(err.message || 'Could not read this GPX file.',true); } };
-        reader.onerror = () => setStatus('The file could not be read by this browser.',true);
-        setStatus('Reading GPX file…'); reader.readAsText(file);
+      let importSequence=0;
+      async function loadFile(file) {
+        if(!file)return;
+        const sequence=++importSequence;
+        setStatus('Reading activity file…');
+        try {
+          const result=await ActivityImport.read(file);
+          if(sequence!==importSequence)return;
+          const data=result.gpx?parseGpx(result.gpx):prepareActivity(result.segments,result.name,result.type);
+          showActivity(data);
+          $('file-name').textContent=file.name; $('file-name').style.display='block';
+          const hasAreaTrack=selectedStats().distance>0.1;
+          const message=hasAreaTrack?(result.warning||'Activity loaded. Distance is counted inside any shaded area.'):'No track distance was found inside any shaded area.';
+          setStatus(message,!hasAreaTrack||Boolean(result.warning));
+        } catch(err) { if(sequence===importSequence)setStatus(err.message||'Could not read this activity file.',true); }
       }
       $('choose-file').addEventListener('click',()=>input.click());
       $('trim-start').addEventListener('input',e=>{ trimStart=Math.max(activity.areaWindow.start,Math.min(Number(e.target.value),trimEnd-1)); renderTrim(); });
